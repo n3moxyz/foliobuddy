@@ -7,6 +7,17 @@ on:
     branches: [main]
 
 jobs:
+  # The image build needs no npm install and was the longest step (~93 s), so
+  # it runs on its own runner instead of inside the check job.
+  backend-image:
+    name: Backend Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build standalone backend image
+        run: docker build --tag foliobuddy-backend:ci packages/backend
+
   check:
     name: Type Check & Test
     runs-on: ubuntu-latest
@@ -42,39 +53,40 @@ jobs:
         run: npx prisma generate
         working-directory: packages/backend
 
-      - name: Type check backend
-        run: npx tsc --noEmit
-        working-directory: packages/backend
+      # These checks only read the installed tree and the generated Prisma
+      # client, and only the NAV step uses Postgres, so they run side by side.
+      # The job fails if any of them fails.
+      - parallel:
+          - name: Type check backend
+            run: npx tsc --noEmit
+            working-directory: packages/backend
 
-      - name: Build standalone backend image
-        run: docker build --tag foliobuddy-backend:ci packages/backend
+          - name: Type check frontend
+            run: npx tsc --noEmit
+            working-directory: packages/frontend
 
-      - name: Type check frontend
-        run: npx tsc --noEmit
-        working-directory: packages/frontend
+          - name: Run tests
+            run: npm test
 
-      - name: Run tests
-        run: npm test
+          - name: Verify NAV migration and transactional valuations
+            working-directory: packages/backend
+            env:
+              DATABASE_URL: postgresql://postgres:postgres@localhost:5432/foliobuddy_nav_test
+            run: |
+              npx prisma migrate deploy
+              npx tsx scripts/verify-unit-trust-nav.ts
+              npx tsx scripts/verify-native-cost-reconciliation.ts
+              npx tsx scripts/verify-ibkr-sync.ts
+              npx tsx scripts/verify-ibkr-device.ts
 
-      - name: Verify NAV migration and transactional valuations
-        working-directory: packages/backend
-        env:
-          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/foliobuddy_nav_test
-        run: |
-          npx prisma migrate deploy
-          npx tsx scripts/verify-unit-trust-nav.ts
-          npx tsx scripts/verify-native-cost-reconciliation.ts
-          npx tsx scripts/verify-ibkr-sync.ts
-          npx tsx scripts/verify-ibkr-device.ts
+          - name: Build frontend
+            run: npm run build
+            working-directory: packages/frontend
 
-      - name: Build frontend
-        run: npm run build
-        working-directory: packages/frontend
+          - name: Check formatting
+            run: npm run format:check
 
-      - name: Check formatting
-        run: npm run format:check
-
-      - name: Verify workspace deps are declared
-        # Catches missing workspace dependencies that local npm install would
-        # silently resolve via root hoisting but Vercel's build rejects.
-        run: npm ls --workspaces --depth=0
+          - name: Verify workspace deps are declared
+            # Catches missing workspace dependencies that local npm install would
+            # silently resolve via root hoisting but Vercel's build rejects.
+            run: npm ls --workspaces --depth=0
