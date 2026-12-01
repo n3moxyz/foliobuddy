@@ -119,7 +119,29 @@ Spike scripts: `scripts/broker-spikes/ibkr-flex-inspect.mjs` and `scripts/broker
 - Limits: 1 request per second and 10 per minute per token (error 1018). Too many failures give error 1025.
 - Errors the connector must handle: 1012 token expired, 1013 IP restriction, 1015 token invalid, 1019 generation in progress (retry), and 1001/1004–1009/1021 (retry later).
 - Token: valid for 6 hours to 1 year. An IP allowlist is set when the token is generated. One token covers every query on the account.
-- Still open: the field map, the report's as-of time, and same-day trades. These need a real report (steps 1 and 2).
+- **Tested 2026-12-01 on the owner's account: the Flex report works.**
+  - Query "FolioBuddy read-only sync" (Activity Flex, XML, Last 365 Calendar Days). Sections: Account Information (only Account ID and Currency, so no name or address), Cash Report (Base Currency Summary + Currency Breakout), Open Positions (Summary), Trades (Execution) and Currency Rates.
+  - **As-of time:** a report generated on 1 December at 11:20 EST covered up to `toDate` 30 November. `OpenPosition.reportDate` was 30 November. So Flex data is the previous day's close, as expected.
+  - Report contents: base currency USD. Cash for 5 currencies plus a base summary. One open stock position. 163 executions (108 `STK`, 55 `CASH` for FX conversions). 12,207 conversion-rate rows. That last section is most of the report's size, so in Phase 2 keep only the rows for the snapshot date.
+  - Same-day trades are untested. Add a Trade Confirmation Flex Query later only if a daily-close sync proves too stale.
+- Field map to today's `IbkrCapture` (Phase 1 adapter):
+
+  | `IbkrCapture`                                                    | Flex                                                                                                                                        |
+  | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `holding.contract_id`                                            | `OpenPosition.conid`                                                                                                                        |
+  | `holding.contract_description` (`SYM @EXCH`)                     | `OpenPosition.symbol` + `listingExchange`                                                                                                   |
+  | `holding.position`                                               | `OpenPosition.position`                                                                                                                     |
+  | `holding.average_price`                                          | `OpenPosition.costBasisPrice`                                                                                                               |
+  | `holding.market_price` / `market_value`                          | `OpenPosition.markPrice` / `positionValue`                                                                                                  |
+  | `holding.currency` / `asset_class`                               | `OpenPosition.currency` / `assetCategory`                                                                                                   |
+  | `balance.currency` / `cash_balance`                              | `CashReportCurrency.currency` / `endingCash` (rows with `levelOfDetail="Currency"`)                                                         |
+  | `balance.exchange_rate`                                          | `ConversionRate.rate` for the report date, currency → base                                                                                  |
+  | `summary.total_cash_value`                                       | `CashReportCurrency.endingCash` on the `BASE_SUMMARY` row                                                                                   |
+  | `summary.gross_position_value`, `net_liquidation`                | Not in this query. Add the "Net Asset Value (NAV) in Base" section in Phase 2                                                               |
+  | `execution.id`, `symbol`, `currency`, `side`, `quantity`, `date` | `Trade.tradeID` (or `ibExecID`), `symbol`, `currency`, `buySell`, `quantity`, `dateTime`. Skip `assetCategory="CASH"` rows (FX conversions) |
+  | `executionsFrom`                                                 | `FlexStatement.fromDate` (365 days, so no month-to-date fallback)                                                                           |
+
+- How the spike token was handled: enabling the service created an 11-month token with no IP lock. A new 6-hour token replaced it, which cancelled the first one. The token went from the page to `credentials.env` through a one-time RSA key, so it never appeared in a transcript. Production tokens come from each user in Settings (see Multi-user credential security).
 
 **Backend outbound IP** (step 3): still open. This Mac has no production SSH settings. Read the server's public IP from Coolify. If the IP ever changes, Flex returns error 1013, and the connector must show it as "IP changed", not as a generic failure.
 
