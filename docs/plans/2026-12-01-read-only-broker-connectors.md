@@ -165,6 +165,20 @@ Spike scripts: `scripts/broker-spikes/ibkr-flex-inspect.mjs` and `scripts/broker
 2. Keep the helper, worker, pairing and permit code and their tests. Do not delete them.
 3. Add a short "Use the Mac backup" section to the IBKR runbook. → verify: one manual backup run reaches "Synced and verified".
 
+## Multi-user credential security
+
+Every FolioBuddy user connects their own brokers. A user's broker credential is never visible to anyone, including the owner and admins.
+
+- **Each user brings their own credential.** IBKR: the user pastes their own Flex token and query ID in Settings. Tiger: the user approves our client on Tiger's site, and the backend receives a refresh token. FolioBuddy never holds a shared broker key.
+- **Write-only after saving.** The browser sends a credential once, over HTTPS, to an owner-only route. No API ever returns it. Settings shows only the connector, the last 4 characters, the expiry and the last sync result.
+- **Encrypted at rest.** AES-256-GCM, with a random IV per value and the user id and connector bound in as associated data, so a ciphertext copied to another user's row fails to decrypt. The key, `BROKER_TOKEN_KEY`, lives only in the server environment (GitHub secret → Coolify via `sync-backend-env.yml`). It is never in the repo, the database or the frontend. Database backups therefore hold only ciphertext.
+- **Decrypted only inside the connector call.** The plaintext lives in memory for one request to the broker. It is never put in logs, Sentry events, error messages, sync-run records or API responses. Broker URLs that carry the token (Flex puts it in the query string) are never logged.
+- **Not reachable through other doors.** The agent API (`AGENT_API_KEY`), admin routes and the demo/sandbox never read the credential table. Tests enforce this.
+- **Revocable.** Disconnect deletes the ciphertext. For Tiger it also calls Tiger's revocation endpoint. Users can also revoke on the broker's side.
+- **Key rotation.** The ciphertext records a key version, so `BROKER_TOKEN_KEY` can be rotated by re-encrypting rows.
+- **The public repo holds no credential.** Spike credentials stay in `~/.foliobuddy/broker-spikes/` (outside any git repo). The global pre-commit secret scanner blocks `.env` files and key shapes.
+- **Owner decision before Phase 2: the IP allowlist.** To lock an IBKR token to our server, each user must enter the backend's outbound IP in IBKR. Settings would then show that IP to every user. If the backend's origin IP is meant to stay hidden behind a proxy, make the allowlist optional instead, and rely on the token being report-only plus a short lifetime.
+
 ## Security checklist
 
 - No connector can place, change or cancel an order. The broker enforces this, not only our code.
