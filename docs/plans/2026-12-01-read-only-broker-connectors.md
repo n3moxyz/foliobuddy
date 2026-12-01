@@ -57,45 +57,36 @@ Prices change less than you might expect: the scheduler already reprices equitie
 
 ## Common contract
 
-`packages/backend/src/services/brokers/types.ts`:
+Built in Phase 1: `packages/backend/src/services/brokers/snapshot.ts` (Zod schema, the source of truth). In short:
 
 ```ts
-interface BrokerConnector {
-  id: 'ibkr-flex' | 'ibkr-codex' | 'tiger-oauth' | 'statement';
-  storageLocation: 'IBKR' | 'Tiger';
-  fetchSnapshot(credential: DecryptedCredential): Promise<BrokerSnapshot>; // read only: no other method
-}
-
 interface BrokerSnapshot {
   version: 1;
-  source: BrokerConnector['id'];
-  asOf: string; // when the broker's data is valid, not when we fetched it
-  fetchedAt: string;
+  source: 'ibkr-codex' | 'ibkr-flex' | 'tiger-oauth' | 'statement';
+  storageLocation: 'IBKR' | 'Tiger';
+  readStartedAt: string; // when reading started; a newer saved sync makes the snapshot stale
+  asOf: string; // when the broker's data is valid (a daily report's close)
   holdings: Array<{
-    brokerInstrumentId: string;
-    symbol: string;
-    exchange: string;
+    instrumentId: number; // broker contract id (IBKR conid), Int32
+    yahooSymbol: string; // matches a FolioBuddy asset's provider id, e.g. 7203.T
     currency: string;
-    quantity: number;
+    quantity: number; // > 0; connectors leave out closed rows
     avgCostNative: number;
-    marketPriceNative?: number;
     assetClass: 'STK';
   }>;
-  cash: Array<{ currency: string; balance: number; fxRateToBase: number }>;
-  baseCurrency: string;
-  executions: Array<{
-    id: string;
-    symbol: string;
-    currency: string;
-    side: 'BUY' | 'SELL';
-    quantity: number;
-    date: string;
-  }>;
-  executionsFrom: string; // coverage start, as today
+  cash: {
+    baseCurrency: string;
+    baseCash: number;
+    baseToUsd: number;
+    netCashUsd: number;
+    balances: Array<{ currency: string; cashBalance: number; fxRateToUsd: number }>;
+  };
+  executions: Array<{ id; symbol; currency; side: 'BUY' | 'SELL'; quantity; date }>;
+  executionsFrom?: string; // start of complete coverage
 }
 ```
 
-The connector interface has no order, transfer or settings method. A test fails if any file under `services/brokers/` imports an order or trade-placement API.
+`parseBrokerSnapshot()` is the boundary for every connector. It answers a generic 422 that never echoes broker data. A `BrokerConnector` interface (`fetchSnapshot(credential)`) arrives in Phase 2 with the first connector that fetches. The Codex path pushes captures instead. A test fails if any file under `services/brokers/` mentions an order, transfer or trade-write call.
 
 ## Phases
 
@@ -164,9 +155,12 @@ Spike scripts: `scripts/broker-spikes/ibkr-flex-inspect.mjs` and `scripts/broker
 
 ### Phase 1: common snapshot, no behavior change
 
-1. Add `BrokerSnapshot` and a Zod schema. → verify: unit tests for valid and hostile input.
-2. Add an adapter from today's `IbkrCapture` to `BrokerSnapshot`. Make `reconcileIbkrInTransaction` reconcile from `BrokerSnapshot`. → verify: the existing IBKR tests pass unchanged before and after.
-3. Generalize the cash anchor and holding selection by `storageLocation` (today hard-coded to `'IBKR'`, `ibkrSyncService.ts:90`). → verify: Tiger rows are never touched by an IBKR run, and the reverse.
+**Done 2026-12-02.**
+
+1. ✅ `BrokerSnapshot` and its Zod schema (`services/brokers/snapshot.ts`). → `brokerSnapshot.test.ts`: a valid snapshot plus 30 hostile cases (non-finite numbers, Int32 overflow, markup in tickers, duplicates, coverage gaps, oversized arrays) all get the same generic 422.
+2. ✅ Adapter `ibkrCaptureSnapshot()` (`services/brokers/ibkrCodex.ts`). `reconcileIbkrInTransaction` and `syncPatches` now read only the snapshot. → Nothing tested `reconcileIbkrInTransaction` directly, so `ibkrReconcile.test.ts` first pinned golden digests of today's output (preview, apply + replay, link by ticker, close by executions) in its own commit. The refactor kept all four digests identical. The full backend suite passes (887 tests).
+3. ⏸ Scoped down: `rowsFor` stays hard-coded to `'IBKR'`. Making it a parameter now would be speculative, because the Tiger connector also needs its own contract-id and cash columns (a migration). `ibkrReconcile.test.ts` already proves an IBKR run never reads or writes Tiger, custody or other users' rows. Phase 3 parameterizes the location with its migration and adds the reverse test.
+4. Accepted differences, both refusals only: the repeated capture validation now runs just before the "newer sync" guard instead of just after, and a zero FX rate is now rejected (422) instead of accepted as finite.
 
 ### Phase 2: IBKR Flex connector
 
