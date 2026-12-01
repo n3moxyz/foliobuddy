@@ -131,7 +131,14 @@ Spike scripts: `scripts/broker-spikes/ibkr-flex-inspect.mjs` and `scripts/broker
 - Flows: authorization code with PKCE (S256), **device code** and refresh tokens. Clients register themselves as public clients (RFC 7591, no secret). The device flow lets the backend run the login without a redirect URI: Settings shows a code, and the owner approves on Tiger's site.
 - API calls: `POST https://openapi.tigerfintech.com/gateway` with `Authorization: Bearer <token>`. The body has `method`, `version`, `charset`, `timestamp` and `biz_content` (a JSON string), with no `tiger_id` or signature. Read methods include `accounts`, `positions`, `assets`, `prime_assets`, `orders` and `order_transactions`. The Node SDK is not needed.
 - Tiger's docs say OAuth2 is for individual users only. Institutional accounts must use signature keys, which are not allowed here.
-- Still open (step 4, needs the owner's Tiger login): whether a TBSG account can sign in, whether the consent screen honours read-only scopes, the real refresh-token lifetime (docs say 15 days), and the gateway `version` string.
+- **Tested 2026-12-02 on the owner's TBSG account: read-only OAuth2 works.**
+  - Consent screen: it names the client and lets the owner pick live accounts. It lists only Basic data, Account information and Trading queries. No trading permission was offered.
+  - The consent link first sent the owner to the developer dashboard after sign-in, which lost the code. A second code, opened while already signed in, reached the consent screen. Settings must tell the owner to sign in to Tiger first, then open the link.
+  - Granted: `api.trade:read api.basic:read api.account:read`. Access token: 1 hour (JWT with claims `accounts`, `scope`, `sub`, `tenant_id` and others). A refresh token is issued, and refreshing keeps the same scopes.
+  - Gateway `version` `2.0` works. These calls returned `code 0`: `accounts` (3 accounts, fields `account`, `accountType`, `capability`, `status`), `positions`, `assets`, `prime_assets` and `filled_orders` (90 days of order history).
+  - `positions` fields include `contractId`, `symbol`, `market`, `currency`, `position`, `averageCost`, `latestPrice`, `marketValue`, `secType` and `updateTimestamp`. `filled_orders` fields include `id`, `orderId`, `symbol`, `action`, `filledQuantity`, `avgFillPrice`, `commission`, `currency` and `updateTime`.
+- Still open: the refresh token's real lifetime (docs say 15 days). Run `node scripts/broker-spikes/tiger-oauth-inspect.mjs refresh` on or after 2026-12-17 to find out. The read-only token stays in the private directory until then. Revoke it with the script's `revoke` command or on the dashboard under Authorized Applications.
+- Not allowed: the signature RSA key on the developer dashboard. It has full trading permission. The owner regenerated it on 2026-12-02 after it appeared in a session transcript, and nothing uses it.
 
 ### Phase 1: common snapshot, no behavior change
 

@@ -273,6 +273,14 @@ async function read() {
   await gateway(token.access_token, 'positions', { account, sec_type: 'STK' });
   await gateway(token.access_token, 'assets', { account });
   await gateway(token.access_token, 'prime_assets', { account });
+  // Order history only (a read call under api.trade:read). Nothing here places an order.
+  const end = Date.now();
+  await gateway(token.access_token, 'filled_orders', {
+    account,
+    sec_type: 'STK',
+    start_date: end - 90 * 86_400_000,
+    end_date: end,
+  });
 }
 
 const commands = { login, read, refresh, revoke };
