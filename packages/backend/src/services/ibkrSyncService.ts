@@ -6,13 +6,13 @@ import { calculatePositionValue } from '../lib/domain.js';
 import { navTransaction } from './unitTrustNavService.js';
 import { projectNativeCosts } from './nativeCostService.js';
 import {
-  ibkrYahooSymbol,
   isIbkrCash,
   requireIbkr,
   validateIbkrCapture,
-  type IbkrCapture,
   type IbkrCashSnapshot,
 } from './ibkrCapture.js';
+import { ibkrCaptureSnapshot } from './brokers/ibkrCodex.js';
+import type { BrokerSnapshot } from './brokers/snapshot.js';
 
 export type IbkrTransaction = Omit<
   typeof prisma,
@@ -166,23 +166,33 @@ function sameWrittenState(actual: Checkpoint[], expected: Checkpoint[], patches:
   );
 }
 
-function syncPatches(rows: Row[], cashId: string, capture: IbkrCapture, cash: IbkrCashSnapshot) {
+/** The cash anchor's stored snapshot, built from the broker's cash at the data's as-of time. */
+function brokerCashSnapshot(snapshot: BrokerSnapshot): IbkrCashSnapshot {
+  return { capturedAt: snapshot.asOf, source: 'ibkr', ...snapshot.cash };
+}
+
+function syncPatches(
+  rows: Row[],
+  cashId: string,
+  snapshot: BrokerSnapshot,
+  cash: IbkrCashSnapshot
+) {
   const anchor = cashRow(rows, cashId);
   const securities = rows.filter((p) => ['EQUITY', 'ETF'].includes(p.asset.category));
   requireIbkr(
     rows.every((p) => p.id === anchor.id || securities.includes(p)),
     'An unsupported IBKR holding needs review'
   );
+  const syncedAt = new Date(snapshot.asOf).toISOString();
   const matched = new Set<string>();
   const patches: Patch[] = [];
-  for (const holding of capture.second.positions) {
-    // IBKR can keep reporting closed contracts. Route them through the same
-    // closing-sale checks as absent holdings and preserve the saved cost basis.
-    if (holding.position === 0) continue;
-    const symbol = ibkrYahooSymbol(holding);
+  // Snapshots leave out closed (zero) contracts. Those go through the same
+  // closing-sale checks as absent holdings and keep the saved cost basis.
+  for (const holding of snapshot.holdings) {
+    const symbol = holding.yahooSymbol;
     const matches = securities.filter((p) =>
       p.ibkrContractId != null
-        ? p.ibkrContractId === holding.contract_id
+        ? p.ibkrContractId === holding.instrumentId
         : p.asset.symbol.toUpperCase() === symbol &&
           p.asset.providerAssetId?.toUpperCase() === symbol
     );
@@ -192,8 +202,8 @@ function syncPatches(rows: Row[], cashId: string, capture: IbkrCapture, cash: Ib
     );
     const row = matches[0];
     requireIbkr(
-      Number.isFinite(holding.position * row.avgCostUsd) &&
-        Number.isFinite(holding.position * (row.asset.currentPriceUsd ?? 0)),
+      Number.isFinite(holding.quantity * row.avgCostUsd) &&
+        Number.isFinite(holding.quantity * (row.asset.currentPriceUsd ?? 0)),
       `${symbol}: position value exceeds the supported numeric range`
     );
     requireIbkr(
@@ -211,12 +221,12 @@ function syncPatches(rows: Row[], cashId: string, capture: IbkrCapture, cash: Ib
     matched.add(row.id);
     patches.push({
       id: row.id,
-      quantity: holding.position,
+      quantity: holding.quantity,
       avgCostUsd: row.avgCostUsd,
-      avgCostNative: holding.average_price,
+      avgCostNative: holding.avgCostNative,
       costCurrency: holding.currency,
-      ibkrContractId: holding.contract_id,
-      ibkrSyncedAt: new Date(capture.second.capturedAt).toISOString(),
+      ibkrContractId: holding.instrumentId,
+      ibkrSyncedAt: syncedAt,
       ibkrCash: null,
     });
   }
@@ -227,18 +237,19 @@ function syncPatches(rows: Row[], cashId: string, capture: IbkrCapture, cash: Ib
     );
     if (row.quantity === 0) continue;
     requireIbkr(
-      !capture.executionsFrom || row.ibkrSyncedAt!.getTime() >= Date.parse(capture.executionsFrom),
+      !snapshot.executionsFrom ||
+        row.ibkrSyncedAt!.getTime() >= Date.parse(snapshot.executionsFrom),
       `${row.asset.symbol}: available trade history does not cover the prior sync; review required`
     );
     // A missing contract can be closed only with identified executions after the last sync.
     const code = row.asset.symbol.replace(/\.(KS|KQ|T|OL|SI|TW)$/, '');
-    const sold = capture.executions
+    const sold = snapshot.executions
       .filter(
         (e) =>
           e.symbol === code &&
           e.currency === row.asset.nativeCurrency &&
           Date.parse(e.date) > row.ibkrSyncedAt!.getTime() &&
-          Date.parse(e.date) <= Date.parse(capture.second.capturedAt)
+          Date.parse(e.date) <= Date.parse(snapshot.asOf)
       )
       .reduce((net, e) => net + (e.side === 'SELL' ? e.quantity : -e.quantity), 0);
     requireIbkr(
@@ -252,7 +263,7 @@ function syncPatches(rows: Row[], cashId: string, capture: IbkrCapture, cash: Ib
       avgCostNative: row.avgCostNative,
       costCurrency: row.costCurrency,
       ibkrContractId: row.ibkrContractId,
-      ibkrSyncedAt: new Date(capture.second.capturedAt).toISOString(),
+      ibkrSyncedAt: syncedAt,
       ibkrCash: null,
     });
   }
@@ -355,24 +366,23 @@ export async function reconcileIbkrInTransaction(
       backup: { version: 1, runId: prior.id, before: prior.before, after: prior.after },
     };
   }
-  if (options.kind === 'sync') {
-    const firstTime = Date.parse((source as IbkrCapture).first.capturedAt);
+  const snapshot = options.kind === 'sync' ? ibkrCaptureSnapshot(source) : null;
+  if (snapshot) {
+    const startedAt = Date.parse(snapshot.readStartedAt);
     for (const row of before) {
       const cashTime = (row.ibkrCash as unknown as IbkrCashSnapshot | null)?.capturedAt;
       for (const timestamp of [row.ibkrSyncedAt, cashTime])
         requireIbkr(
           timestamp == null ||
-            (Number.isFinite(Date.parse(timestamp)) && Date.parse(timestamp) <= firstTime),
+            (Number.isFinite(Date.parse(timestamp)) && Date.parse(timestamp) <= startedAt),
           'A newer IBKR sync or cash edit was saved after this capture started; read IBKR again'
         );
     }
   }
-  const cash =
-    options.kind === 'sync' ? validateIbkrCapture(source).cash : await manualCash(tx, source);
-  const patches =
-    options.kind === 'sync'
-      ? syncPatches(rows, options.cashPositionId, source as IbkrCapture, cash)
-      : [cashPatch(cashRow(rows, options.cashPositionId), cash)];
+  const cash = snapshot ? brokerCashSnapshot(snapshot) : await manualCash(tx, source);
+  const patches = snapshot
+    ? syncPatches(rows, options.cashPositionId, snapshot, cash)
+    : [cashPatch(cashRow(rows, options.cashPositionId), cash)];
   const after = before.map((p) =>
     afterCheckpoint(
       p,
