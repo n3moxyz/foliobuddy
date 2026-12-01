@@ -38,10 +38,10 @@ Prices change less than you might expect: the scheduler already reprices equitie
 
 **Decision A: where the Flex token lives. Recommended: the server. Owner to confirm.**
 
-- _Server:_ the backend polls Flex on a schedule. No Mac dependency. Needs a new secret, `BROKER_TOKEN_KEY`, for AES-256-GCM encryption at rest. The token's IP allowlist holds only the backend's outbound IP.
+- _Server:_ the backend polls Flex on a schedule. No Mac dependency. Needs a new secret, `BROKER_TOKEN_KEY`, for AES-256-GCM encryption at rest. The IP allowlist is optional and off by default (see the IP lock decision under Multi-user credential security).
 - _Mac worker:_ keeps today's property that no broker credential is on the server. Keeps the Merlin dependency.
 - Why the server is safer, not only easier:
-  - The IP allowlist makes a stolen token useless away from the backend. Merlin's home IP can change, so a Mac token is hard to IP-lock.
+  - A user who opts in to the IP allowlist makes a stolen token useless away from the backend. Merlin's home IP can change, so a Mac token is hard to IP-lock.
   - Using the token needs code execution on the backend. That attacker can already read the same positions, cash and trades in the database. The token adds little new exposure.
   - Merlin runs Codex, agents and browsing, so it has a wider attack surface than a single-purpose backend.
   - Every FolioBuddy user can connect without running a Mac. Tiger OAuth2 tokens use the same store, so there is one standard.
@@ -94,7 +94,7 @@ interface BrokerSnapshot {
 
 1. Create one Activity Flex Query (Open Positions, Cash Report, Trades) and a token with an IP restriction. → verify: a local script fetches the XML. Record which fields map to `BrokerSnapshot` and the report's as-of time.
 2. Check whether a Trade Confirmation Flex Query adds same-day trades. → verify: a trade made today appears in it.
-3. Confirm the backend's outbound IP is static. → verify: two checks a day apart return the same address. Keep the address in private ops notes, never in this public repo.
+3. Confirm the backend's outbound IP is static. → verify: two checks a day apart return the same address. Keep the address in private ops notes, never in this public repo. Needed only for users who opt in to the IP lock.
 4. Check Tiger OAuth2 for a Tiger Singapore (TBSG) account: is it available, is it a redirect flow a web app can use, what are the scope names, and does it really expire after 15 days? → verify: the consent screen shows only query scopes. Never try an order on a live account.
 5. If Tiger OAuth2 is not available for TBSG, use Tiger statement import for Phase 3 instead.
 
@@ -193,7 +193,7 @@ Every FolioBuddy user connects their own brokers. A user's broker credential is 
 - **Revocable.** Disconnect deletes the ciphertext. For Tiger it also calls Tiger's revocation endpoint. Users can also revoke on the broker's side.
 - **Key rotation.** The ciphertext records a key version, so `BROKER_TOKEN_KEY` can be rotated by re-encrypting rows.
 - **The public repo holds no credential.** Spike credentials stay in `~/.foliobuddy/broker-spikes/` (outside any git repo). The global pre-commit secret scanner blocks `.env` files and key shapes.
-- **Owner decision before Phase 2: the IP allowlist.** To lock an IBKR token to our server, each user must enter the backend's outbound IP in IBKR. Settings would then show that IP to every user. If the backend's origin IP is meant to stay hidden behind a proxy, make the allowlist optional instead, and rely on the token being report-only plus a short lifetime.
+- **IP lock: optional, off by default (owner decision, 2026-12-02).** Locking a token to our server means showing every user the backend's outbound IP, and the API sits behind a tunnel that keeps the origin IP hidden. So Settings does not show the IP by default. The defence is the token itself: it is report-only (never trading), it expires on the lifetime the user picks, and the user can regenerate it in IBKR at any time. Settings recommends a lifetime of 3 months or less and shows the expiry. A user who wants the lock can opt in, and only then does Settings show the IP to allowlist. The accepted risk: a stolen unlocked token can read that user's account data from anywhere until it expires.
 
 ## Security checklist
 
