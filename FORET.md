@@ -3119,3 +3119,9 @@ Forms kept submit disabled until every field was valid. A disabled button cannot
 Error toasts vanished after four seconds, often with the only explanation of a failure. `@/lib/toast` wraps Sonner so errors stay until dismissed. The landing hero loops for about ten seconds, so it now has a Pause button. WCAG 2.2.2 asks for one once motion runs past five seconds. Trade Analytics sections could only be reordered by dragging, so each section has move up and down buttons too (2.5.7).
 
 The lesson: an accessible name is a replacement, not an addition. Check what an `aria-label` hides before adding one.
+
+## Parallel steps share one machine (2 December 2026)
+
+CI took a median of 300 seconds over five green runs, with every step in one serial job. Two changes went in together (#132). The backend Docker build, about 93 seconds and needing no npm install, moved to its own runner. The seven checks after install moved into one GitHub Actions `parallel` step group. The first run took 228 seconds, 24% faster.
+
+The measurement showed where the time went. Almost all of the gain came from the Docker build leaving the critical path. The parallel group saved only about 23 seconds over the same checks run one after another, because every check in it slowed three to five times: tests 93 → 137 seconds, frontend build 17 → 71 seconds, format check 10 → 52 seconds. Parallel steps run on the same four-core runner, and Vitest already uses every core. A parallel step group helps when its steps wait on the network or a database. It barely helps CPU-bound steps that already use every core. Moving independent work to its own runner adds real CPU, so measure each step before deciding which to use.
