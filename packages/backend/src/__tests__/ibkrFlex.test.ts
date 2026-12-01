@@ -144,6 +144,18 @@ describe('fetchIbkrFlexSnapshot', () => {
         502,
       ],
       [
+        [
+          ok(
+            flexStatusXml('Success', '', REFERENCE).replace(
+              '</Status>',
+              '</Status><Status>Fail</Status>'
+            )
+          ),
+        ],
+        'rejected',
+        502,
+      ],
+      [
         [{ body: 'x', headers: { 'content-length': String(21 * 1024 * 1024) } }],
         'unsupported',
         422,

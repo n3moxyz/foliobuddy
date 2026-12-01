@@ -261,6 +261,8 @@ describe('ibkrFlexReportSnapshot', () => {
     it('needs exactly one account', () => {
       const xml = flexReport().replace('count="1"', 'count="2"');
       expect(() => ibkrFlexReportSnapshot(xml, NOW)).toThrow(M.account);
+      expectUnsupported((f) => (f.account.accountId = 'DU0000001'), M.account);
+      expectUnsupported((f) => (f.statement.accountId = ''), M.account);
     });
 
     it('refuses malformed or hostile XML with one fixed message', () => {

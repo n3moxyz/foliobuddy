@@ -217,7 +217,9 @@ Files under `packages/backend/src/services/brokers/`:
 **Open for later steps.**
 
 - No securities tally yet. The Codex path checks holdings × rate against the account summary. The current query has no NAV section. Add "Net Asset Value (NAV) in Base" and a tally once a real report confirms its field names.
-- The snapshot carries no account id. Step 2 should store the Flex `accountId` (last 4 characters) and refuse a report from another account.
+- The report must name one account (the `accountId` on `FlexStatement` and `AccountInformation` must agree), but the snapshot carries no account id. Step 2 should store the Flex `accountId` (last 4 characters) and refuse a report from another account.
+- For a non-USD base account, `baseToUsd` comes from one `ConversionRate` row. The cash tally checks that rate only when the account holds USD cash. The Codex path has the same gap. A cross-check against FolioBuddy's own FX rates could close it.
+- The rate limiter is per process. Step 2's scheduler should run one Flex fetch at a time, which also caps memory (a 20 MB report can need a few hundred MB while parsed). The **Sync IBKR** route needs its own per-user limit.
 
 ### Phase 3: Tiger connector
 

@@ -356,6 +356,10 @@ export function ibkrFlexReportSnapshot(
   const statement = statementOf(typeof report === 'string' ? readReport(report) : report);
   const sections = sectionsOf(statement);
   const { toDate, asOf, executionsFrom } = reportWindow(statement, now);
+  // Both elements name the account. They must agree, so one report describes one account.
+  const accountId = attr(statement, 'accountId', FLEX_REPORT_MESSAGES.account);
+  if (sections.AccountInformation.attributes.get('accountId') !== accountId)
+    unsupported(FLEX_REPORT_MESSAGES.account);
   const base = currencyAttr(sections.AccountInformation, 'currency');
   const rates = reportDateRates(sections.ConversionRates, toDate, base);
   const asOfIso = new Date(asOf).toISOString();

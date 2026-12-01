@@ -230,8 +230,11 @@ async function flexGet(
 /** Status, error code and reference code of a `<FlexStatementResponse>`. */
 function flexStatus(document: XmlElement) {
   if (document.name !== 'FlexStatementResponse') throw rejected();
-  const text = (name: string) =>
-    document.children.find((child) => child.name === name)?.text.trim() ?? '';
+  const text = (name: string) => {
+    const matches = document.children.filter((child) => child.name === name);
+    if (matches.length > 1) throw rejected(); // ambiguous reply
+    return matches[0]?.text.trim() ?? '';
+  };
   return { status: text('Status'), code: text('ErrorCode'), referenceCode: text('ReferenceCode') };
 }
 
