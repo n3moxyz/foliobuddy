@@ -1,6 +1,6 @@
 # Read-only broker connectors (IBKR Flex, Tiger OAuth2)
 
-Status: proposed. Nothing in this plan is built. Decision B is decided. Decision A has a recommendation and waits for the owner to confirm it.
+Status: in progress. Phase 1 and Phase 2 step 1 are built. Decision B is decided. Decision A has a recommendation and waits for the owner to confirm it.
 
 ## The rule
 
@@ -164,10 +164,62 @@ Spike scripts: `scripts/broker-spikes/ibkr-flex-inspect.mjs` and `scripts/broker
 
 ### Phase 2: IBKR Flex connector
 
-1. `brokers/ibkrFlex.ts`: `SendRequest` → poll `GetStatement` → parse XML → `BrokerSnapshot`. Respect IBKR's Flex rate limits. Fail closed on unknown sections or non-stock positions (send them to review, as today). → verify: fixture tests from the Phase 0 XML.
+1. ✅ **Done 2026-12-02.** `brokers/ibkrFlex.ts`: `SendRequest` → poll `GetStatement` → parse XML → `BrokerSnapshot`. Respect IBKR's Flex rate limits. Fail closed on unknown sections or non-stock positions (send them to review, as today). → `ibkrFlex.test.ts`, `ibkrFlexReport.test.ts` and `flexXml.test.ts`. The fixtures are synthetic (`__tests__/helpers/ibkrFlex.ts`). They copy the Phase 0 report's structure (element and attribute names, levels, formats), never its values. Details below.
 2. Credential storage (if Decision A = server): new `BrokerCredential` table (userId, connector, encrypted token, query id, expiry, last 4 characters). Owner-only routes. Never return or log the token. Scrub it from Sentry. → verify: an ownership test and a "token never in a response" test.
 3. Verification: preview Flex snapshots without applying them, and diff each one against the latest Codex run. → verify: at least 3 daily diffs show no unexplained difference.
 4. Switch over: Flex applies through the same review, checkpoint and verify steps. The daily schedule and **Sync IBKR** (desktop and phone) use Flex. → verify: one scheduled run and one on-demand run reach "Synced and verified".
+
+#### Phase 2 step 1: what was built and decided
+
+Files under `packages/backend/src/services/brokers/`:
+
+| File                | Job                                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------- |
+| `ibkrFlex.ts`       | Fetch, retries, per-token rate limit, error mapping. Exports `ibkrFlexConnector`          |
+| `ibkrFlexReport.ts` | Activity Flex report → `BrokerSnapshot`, with every fail-closed check                     |
+| `flexXml.ts`        | Linear-time XML reader: no DOCTYPE, no unknown entities, limits on size, depth and counts |
+| `flexTime.ts`       | Flex dates and times (US/Eastern) → UTC instants                                          |
+
+`snapshot.ts` gained the `BrokerConnector` interface (`source`, `fetchSnapshot(credential)`). `ibkrCapture.ts` now exports its venue table as `ibkrVenue()`, so both IBKR paths map exchanges the same way.
+
+**Times.** Flex writes dates as `yyyyMMdd` and times as `yyyyMMdd;HHmmss`, in US/Eastern.
+
+- `asOf` = 23:59:59 US/Eastern on the statement's `toDate`. The report holds that day's close, and every trade in it is at or before that instant.
+- `readStartedAt` = `asOf`, not the fetch time. The data describes the close, so a sync saved after the close is newer than the report, and reconciliation refuses the report as stale. The schema also needs `readStartedAt` ≤ `asOf`.
+- `executionsFrom` = 00:00:00 US/Eastern on `fromDate`.
+- Trade `dateTime` values convert with the offset in force on that day. A time in the skipped spring-forward hour is refused. A time in the repeated fall-back hour takes the earlier (EDT) instant.
+- Known edge: an Asian trade on the next local day happens before midnight US/Eastern, but the report for `toDate` does not include it. If a Codex backup run saves in that window, the report passes the stale check and writes the older quantity until the next day's report. Step 4 must keep the two paths from running on the same evening.
+
+**Query shape.** The connector refuses (422, with a message that says what to change) a report that:
+
+- covers more than one account, or is not an Activity Flex (`type="AF"`) report.
+- lacks one of the five sections (Account Information, Cash Report, Open Positions, Trades, Currency Rates), repeats one, or adds any other section. An empty section (`<Trades />`) is fine.
+- has Open Positions below Summary level, or Trades rows other than `<Trade levelOfDetail="EXECUTION">`.
+- uses another date or time format.
+- is older than 7 days, was generated before its last day closed, or was generated in the future.
+
+**Holdings.** Only `STK` with multiplier 1. Any other asset class, a short position, or a row not dated on `toDate` gets a 422. `positionValue` must equal `position` × `markPrice` (the Codex allowance). Zero rows are left out. Flex writes some tickers with a Yahoo-style suffix (for example `7203.T`) and some without. Both forms map to one Yahoo symbol. An unsupported exchange gets the same 409 as the Codex path.
+
+**Executions.** Only `STK` rows, with `tradeID` as the id. The symbol loses its venue suffix, because reconciliation matches the bare broker code. `CASH` rows (FX conversions) and other non-stock trades are skipped: they cannot change a stock holding, and reconciliation uses executions only as evidence to close one. A cancellation (`BUY (Ca.)`), a quantity sign that disagrees with `buySell`, or a trade after `asOf` gets a 422.
+
+**Cash.** Only `ConversionRate` rows for `toDate` are read, and each must convert to the base currency. Every currency row needs a rate. Currency cash × rate must tally with the `BASE_SUMMARY` row within 0.1 base units plus 0.01% of gross foreign cash. The Codex check allows 1% because its values refresh at different moments. Flex values come from one end-of-day run, and the Phase 0 report tallied to 1e-13, so the Flex allowance is tighter.
+
+**Fetch.**
+
+- Rate limit per token: one request per 1.1 s and 10 per 61 s (IBKR's limits plus a margin). The limiter keys tokens by SHA-256 digest and runs one token's requests in order.
+- `SendRequest`: up to 3 attempts. `GetStatement`: up to 6 polls, 2 to 20 s apart. One fetch needs at most 9 requests but can take about 75 s, so run it in a background job, not inside an HTTP request.
+- Retried codes: 1001, 1004–1009, 1018, 1019 and 1021.
+- Distinct errors (`IbkrFlexError.reason`): 1012 `token-expired`, 1013 `ip-changed`, 1015 `token-invalid` (all 409). 1010/1014 `query-invalid` (409). 1018/1025 `rate-limited` (429). Retries used up `unavailable` (503). Anything unknown `rejected` (502).
+- Redirects are refused. Replies are capped at 20 MB and must be valid UTF-8.
+
+**Token secrecy.** Every error is fixed text with no `cause`. Only one function builds the URL. The credential is shape-checked before any request. `ibkrFlex.test.ts` plants the token in fetch errors, HTTP error pages and Flex error replies, then checks the message, stack, `inspect` output and every logger call. A deliberately reintroduced leak made those tests fail. Sentry's fetch instrumentation would also record the URL in breadcrumbs and spans, so `lib/sentry.ts` excludes every `interactivebrokers.com` host from it (`sentry.test.ts`).
+
+**Open for later steps.**
+
+- No securities tally yet. The Codex path checks holdings × rate against the account summary. The current query has no NAV section. Add "Net Asset Value (NAV) in Base" and a tally once a real report confirms its field names.
+- The report must name one account (the `accountId` on `FlexStatement` and `AccountInformation` must agree), but the snapshot carries no account id. Step 2 should store the Flex `accountId` (last 4 characters) and refuse a report from another account.
+- For a non-USD base account, `baseToUsd` comes from one `ConversionRate` row. The cash tally checks that rate only when the account holds USD cash. The Codex path has the same gap. A cross-check against FolioBuddy's own FX rates could close it.
+- The rate limiter is per process. Step 2's scheduler should run one Flex fetch at a time, which also caps memory (a 20 MB report can need a few hundred MB while parsed). The **Sync IBKR** route needs its own per-user limit.
 
 ### Phase 3: Tiger connector
 

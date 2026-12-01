@@ -1,5 +1,13 @@
 # FOR[ET].md - FolioBuddy
 
+## IBKR Flex reports become broker snapshots (2 December 2026)
+
+Phase 2 of the read-only broker plan starts with a connector that downloads an IBKR Activity Flex report and turns it into the shared `BrokerSnapshot`. It is not wired to any route or schedule yet. The decisions live in `docs/plans/2026-12-01-read-only-broker-connectors.md`.
+
+The useful surprise came from looking at the real report's shape before writing the mapper. Flex writes some tickers with a Yahoo-style exchange suffix already attached (`7203.T`) and others bare. The Codex path always appends the suffix, so copying its logic would have produced `7203.T.T`. Worse, reconciliation matches executions by the bare code, so a suffixed trade symbol would never count as closing-sale evidence. The lesson: read the data's shape (names and formats, never values) before you trust a field map, even one you wrote yourself.
+
+Two smaller lessons. A daily report is a picture of yesterday's close, so its `readStartedAt` is that close, not the moment we fetched it. Otherwise an older report could overwrite a newer sync. And the Flex token rides in the URL, so every error is fixed text with no `cause`. The test plants the token in fetch errors, error pages and IBKR's own replies, and it failed when a leak was put back on purpose. A secrecy test is only worth having once you have seen it catch something.
+
 ## Portfolio chart labels its own markers (28 November 2026)
 
 The Portfolio Value chart used a legend row below the plot. Readers had to match small dots to that row, the tooltip's long definitions covered the line, and the MDD marker hid under the Live marker when both fell on today. We prototyped three directions (direct labels, a shaded drawdown span, and a docked readout) behind a picker and chose direct labels.

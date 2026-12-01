@@ -88,6 +88,15 @@ export const brokerSnapshotSchema = z
 export type BrokerSnapshot = z.infer<typeof brokerSnapshotSchema>;
 export type BrokerHolding = BrokerSnapshot['holdings'][number];
 
+/**
+ * A connector that reads one broker account with a credential the broker limits to reading.
+ * It returns a snapshot that already passed {@link parseBrokerSnapshot}. It never writes.
+ */
+export interface BrokerConnector<Credential> {
+  readonly source: (typeof BROKER_SOURCES)[number];
+  fetchSnapshot(credential: Credential): Promise<BrokerSnapshot>;
+}
+
 /** Validates a connector's output. Broker detail never reaches the error message. */
 export function parseBrokerSnapshot(raw: unknown): BrokerSnapshot {
   const parsed = brokerSnapshotSchema.safeParse(raw);

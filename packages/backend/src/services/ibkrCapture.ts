@@ -70,24 +70,31 @@ function close(a: number, b: number, absolute = 0.05, relative = 0) {
 // IBKR refreshes currency FX, BASE and summary independently. This is a sanity
 // allowance, never a replacement for the latest reported BASE or native amounts.
 const CASH_FX_MOVEMENT_ALLOWANCE = 0.01;
+/** IBKR listing exchanges FolioBuddy can sync, with their currency and Yahoo suffix. */
+const IBKR_VENUES: Readonly<Record<string, { currency: string; suffix: string }>> = {
+  KRX: { currency: 'KRW', suffix: '.KS' },
+  KOSDAQ: { currency: 'KRW', suffix: '.KQ' },
+  TSEJ: { currency: 'JPY', suffix: '.T' },
+  OSE: { currency: 'NOK', suffix: '.OL' },
+  NYSE: { currency: 'USD', suffix: '' },
+  NASDAQ: { currency: 'USD', suffix: '' },
+  ARCA: { currency: 'USD', suffix: '' },
+  SMART: { currency: 'USD', suffix: '' },
+  SGX: { currency: 'SGD', suffix: '.SI' },
+  TSE: { currency: 'TWD', suffix: '.TW' },
+};
+/** The venue for a supported exchange, or undefined. Own keys only, never prototype names. */
+export function ibkrVenue(exchange: string): { currency: string; suffix: string } | undefined {
+  return Object.prototype.hasOwnProperty.call(IBKR_VENUES, exchange)
+    ? IBKR_VENUES[exchange]
+    : undefined;
+}
 export function ibkrYahooSymbol(position: IbkrHolding): string {
   const match = /^([A-Za-z0-9.^-]+) @([A-Z0-9]+)$/.exec(position.contract_description);
   requireIbkr(match, 'IBKR instrument description needs a verified exchange ticker');
   const [, code, exchange] = match;
-  const suffix: Record<string, { currency: string; suffix: string }> = {
-    KRX: { currency: 'KRW', suffix: '.KS' },
-    KOSDAQ: { currency: 'KRW', suffix: '.KQ' },
-    TSEJ: { currency: 'JPY', suffix: '.T' },
-    OSE: { currency: 'NOK', suffix: '.OL' },
-    NYSE: { currency: 'USD', suffix: '' },
-    NASDAQ: { currency: 'USD', suffix: '' },
-    ARCA: { currency: 'USD', suffix: '' },
-    SMART: { currency: 'USD', suffix: '' },
-    SGX: { currency: 'SGD', suffix: '.SI' },
-    TSE: { currency: 'TWD', suffix: '.TW' },
-  };
-  const venue = suffix[exchange];
-  requireIbkr(venue?.currency === position.currency, 'IBKR exchange/currency needs review');
+  const venue = ibkrVenue(exchange);
+  requireIbkr(venue && venue.currency === position.currency, 'IBKR exchange/currency needs review');
   return code.toUpperCase() + venue.suffix;
 }
 
