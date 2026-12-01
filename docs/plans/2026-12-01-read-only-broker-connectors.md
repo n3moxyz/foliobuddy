@@ -212,7 +212,7 @@ Files under `packages/backend/src/services/brokers/`:
 - Distinct errors (`IbkrFlexError.reason`): 1012 `token-expired`, 1013 `ip-changed`, 1015 `token-invalid` (all 409). 1010/1014 `query-invalid` (409). 1018/1025 `rate-limited` (429). Retries used up `unavailable` (503). Anything unknown `rejected` (502).
 - Redirects are refused. Replies are capped at 20 MB and must be valid UTF-8.
 
-**Token secrecy.** Every error is fixed text with no `cause`. Only one function builds the URL. The credential is shape-checked before any request. `ibkrFlex.test.ts` plants the token in fetch errors, HTTP error pages and Flex error replies, then checks the message, stack, `inspect` output and every logger call. A deliberately reintroduced leak made those tests fail.
+**Token secrecy.** Every error is fixed text with no `cause`. Only one function builds the URL. The credential is shape-checked before any request. `ibkrFlex.test.ts` plants the token in fetch errors, HTTP error pages and Flex error replies, then checks the message, stack, `inspect` output and every logger call. A deliberately reintroduced leak made those tests fail. Sentry's fetch instrumentation would also record the URL in breadcrumbs and spans, so `lib/sentry.ts` excludes every `interactivebrokers.com` host from it (`sentry.test.ts`).
 
 **Open for later steps.**
 

@@ -14,6 +14,7 @@ vi.mock('../lib/logger.js', () => ({
 }));
 
 const { initSentry, isUnrecordedFetch } = await import('../lib/sentry.js');
+const { IBKR_FLEX_BASE_URL } = await import('../services/brokers/ibkrFlex.js');
 
 describe('Sentry setup', () => {
   afterEach(() => {
@@ -31,6 +32,22 @@ describe('Sentry setup', () => {
     expect(isUnrecordedFetch('not a url')).toBe(false);
   });
 
+  it('never records IBKR Flex fetches, whose URLs carry the Flex token', () => {
+    const token = 'faketoken1234567890abcdef';
+    expect(isUnrecordedFetch(`${IBKR_FLEX_BASE_URL}/SendRequest?t=${token}&q=1&v=3`)).toBe(true);
+    expect(isUnrecordedFetch(`${IBKR_FLEX_BASE_URL}/GetStatement?t=${token}&q=2&v=3`)).toBe(true);
+    // Any IBKR host, so a Flex host change cannot leak a token.
+    for (const host of [
+      'gdcdyn.interactivebrokers.com',
+      'INTERACTIVEBROKERS.COM.',
+      'x.y.interactivebrokers.com',
+    ])
+      expect(isUnrecordedFetch(`https://${host}/AccountManagement?t=${token}`)).toBe(true);
+    // Lookalike domains are still recorded.
+    expect(isUnrecordedFetch('https://notinteractivebrokers.com/x')).toBe(false);
+    expect(isUnrecordedFetch('https://interactivebrokers.com.example.org/x')).toBe(false);
+  });
+
   it('wires that filter into the fetch integration', () => {
     vi.stubEnv('SENTRY_DSN', 'https://public@example.ingest.sentry.io/1');
 
@@ -40,6 +57,7 @@ describe('Sentry setup', () => {
       { ignoreOutgoingRequests: (url: string) => boolean },
     ];
     expect(options.ignoreOutgoingRequests('https://api.twitterapi.io/twitter/x')).toBe(true);
+    expect(options.ignoreOutgoingRequests(`${IBKR_FLEX_BASE_URL}/SendRequest?t=x`)).toBe(true);
     expect(mocks.init).toHaveBeenCalledWith(
       expect.objectContaining({ integrations: [expect.objectContaining({ name: 'NodeFetch' })] })
     );

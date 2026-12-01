@@ -13,6 +13,7 @@ export { IbkrFlexError, type IbkrFlexFailure } from './ibkrFlexReport.js';
  * The Flex token reaches only IBKR's report service, so this connector cannot trade.
  * The token travels in the URL query string. So no URL, fetch error, response body or
  * error cause may reach a log, an error message or Sentry. Errors here are fixed text.
+ * `lib/sentry.ts` keeps IBKR hosts out of Sentry's fetch breadcrumbs and spans.
  */
 export const IBKR_FLEX_BASE_URL =
   'https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService';
