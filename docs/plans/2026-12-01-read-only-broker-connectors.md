@@ -1,0 +1,167 @@
+# Read-only broker connectors (IBKR Flex, Tiger OAuth2)
+
+Status: proposed. Nothing in this plan is built. Decision B is decided. Decision A has a recommendation and waits for the owner to confirm it.
+
+## The rule
+
+Every broker connection MUST use a credential that **the broker itself** limits to reading.
+Our own code is never the only thing that stops a trade.
+
+| Connection                                             | Broker-enforced read-only?                     | Allowed                      |
+| ------------------------------------------------------ | ---------------------------------------------- | ---------------------------- |
+| IBKR Flex Web Service token                            | Yes. The token reaches only the report service | Yes                          |
+| Tiger OAuth2 with only `account query` + `trade query` | Yes. Trade permission is never granted         | Yes, if Phase 0 confirms it  |
+| Statement file upload (PDF/CSV)                        | Yes. No credential exists                      | Yes                          |
+| Current Codex IBKR connector                           | Yes, per the existing runbook                  | Yes, as a manual backup only |
+| Tiger signature key (Tiger ID + RSA key)               | No. It inherits full trading permission        | **No**                       |
+| moomoo OpenD, any password-sharing aggregator          | No                                             | **No**                       |
+
+Third-party aggregators (SnapTrade, Plaid) are out of scope for now. In December 2026, neither covered Tiger or Singapore.
+
+## How the IBKR plan differs from today
+
+|                                        | Today: Codex connector + Mac helper/worker                                                                        | Proposed: IBKR Flex Web Service                                      |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| Who reads IBKR                         | Codex's IBKR plugin, on your Mac                                                                                  | The FolioBuddy backend (or the Mac worker, see Decision A)           |
+| What must be running                   | Merlin awake, Codex signed in, IBKR plugin connected                                                              | Nothing on your side (server option)                                 |
+| Credential                             | Codex/IBKR sign-in on the Mac. Reconnect when it expires                                                          | One Flex token per user, 6 hours to 1 year, IP-restricted            |
+| Broker data on the server              | None                                                                                                              | One encrypted token per user (server option)                         |
+| Freshness                              | Live, at capture time                                                                                             | Positions and cash as of the last report, usually the previous close |
+| Asset classes                          | Stocks only (`asset_class: 'STK'`)                                                                                | All open positions in the query. Phase 2 still accepts stocks only   |
+| Trade history                          | 90 days, with a month-to-date fallback after `INVALID_ARGUMENT`                                                   | Up to 365 days per query. No fallback needed                         |
+| Pairing machinery                      | Helper pairing, device keys, permits, sync requests (~4,000 lines in `scripts/ibkr-sync-*` plus backend services) | Not needed for the server option                                     |
+| Review, reconcile, checkpoint, restore | `ibkrSyncService.ts`                                                                                              | Same pipeline, fed by a common snapshot                              |
+
+Prices change less than you might expect: the scheduler already reprices equities from Yahoo every minute. The sync matters mostly for quantities, cost basis, cash and trades.
+
+## Owner decisions
+
+**Decision A: where the Flex token lives. Recommended: the server. Owner to confirm.**
+
+- _Server:_ the backend polls Flex on a schedule. No Mac dependency. Needs a new secret, `BROKER_TOKEN_KEY`, for AES-256-GCM encryption at rest. The token's IP allowlist holds only the backend's outbound IP.
+- _Mac worker:_ keeps today's property that no broker credential is on the server. Keeps the Merlin dependency.
+- Why the server is safer, not only easier:
+  - The IP allowlist makes a stolen token useless away from the backend. Merlin's home IP can change, so a Mac token is hard to IP-lock.
+  - Using the token needs code execution on the backend. That attacker can already read the same positions, cash and trades in the database. The token adds little new exposure.
+  - Merlin runs Codex, agents and browsing, so it has a wider attack surface than a single-purpose backend.
+  - Every FolioBuddy user can connect without running a Mac. Tiger OAuth2 tokens use the same store, so there is one standard.
+- Strongest counterargument: the server holds every connected user's token, while a Mac holds only one. The current design deliberately kept broker access off the server. This is a foundations change, so the owner reads the credential-storage diff line by line.
+- Worst case for either option: someone reads account data. No option allows a trade.
+
+**Decision B: the Codex path. Decided: Flex runs everything, and the Codex code stays as a manual backup.**
+
+- After Phase 2 verification, Flex serves the daily schedule and the **Sync IBKR** button (desktop and phone).
+- Turn off Merlin's daily worker schedule, so two paths never write the same rows. Keep the helper, worker and pairing code installed.
+- The backup runs only by hand, for example when Flex is down: `node scripts/ibkr-sync-worker/worker.mjs "$PWD" --once`.
+- Keep the Codex path's tests in CI so the backup does not rot. Its Codex and IBKR sign-in can expire while unused, so the owner may need to reconnect before using it.
+
+## Common contract
+
+`packages/backend/src/services/brokers/types.ts`:
+
+```ts
+interface BrokerConnector {
+  id: 'ibkr-flex' | 'ibkr-codex' | 'tiger-oauth' | 'statement';
+  storageLocation: 'IBKR' | 'Tiger';
+  fetchSnapshot(credential: DecryptedCredential): Promise<BrokerSnapshot>; // read only: no other method
+}
+
+interface BrokerSnapshot {
+  version: 1;
+  source: BrokerConnector['id'];
+  asOf: string; // when the broker's data is valid, not when we fetched it
+  fetchedAt: string;
+  holdings: Array<{
+    brokerInstrumentId: string;
+    symbol: string;
+    exchange: string;
+    currency: string;
+    quantity: number;
+    avgCostNative: number;
+    marketPriceNative?: number;
+    assetClass: 'STK';
+  }>;
+  cash: Array<{ currency: string; balance: number; fxRateToBase: number }>;
+  baseCurrency: string;
+  executions: Array<{
+    id: string;
+    symbol: string;
+    currency: string;
+    side: 'BUY' | 'SELL';
+    quantity: number;
+    date: string;
+  }>;
+  executionsFrom: string; // coverage start, as today
+}
+```
+
+The connector interface has no order, transfer or settings method. A test fails if any file under `services/brokers/` imports an order or trade-placement API.
+
+## Phases
+
+### Phase 0: spikes (no production change)
+
+1. Create one Activity Flex Query (Open Positions, Cash Report, Trades) and a token with an IP restriction. → verify: a local script fetches the XML. Record which fields map to `BrokerSnapshot` and the report's as-of time.
+2. Check whether a Trade Confirmation Flex Query adds same-day trades. → verify: a trade made today appears in it.
+3. Confirm the backend's outbound IP is static. → verify: two checks a day apart return the same address. Keep the address in private ops notes, never in this public repo.
+4. Check Tiger OAuth2 for a Tiger Singapore (TBSG) account: is it available, is it a redirect flow a web app can use, what are the scope names, and does it really expire after 15 days? → verify: the consent screen shows only query scopes. Never try an order on a live account.
+5. If Tiger OAuth2 is not available for TBSG, use Tiger statement import for Phase 3 instead.
+
+Spike scripts: `scripts/broker-spikes/ibkr-flex-inspect.mjs` and `scripts/broker-spikes/tiger-oauth-inspect.mjs`. They keep credentials and raw data in `~/.foliobuddy/broker-spikes/` (mode 0600), outside this public repo. They print structure (names, counts, date ranges), never amounts, account ids or tokens.
+
+#### Phase 0 findings (2026-12-01)
+
+**IBKR Flex Web Service** (from IBKR's Flex docs):
+
+- `GET https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/SendRequest?t={token}&q={queryId}&v=3` returns `<Status>Success</Status>` and a `<ReferenceCode>`. Ignore the returned `<Url>`.
+- `GET .../GetStatement?t={token}&q={referenceCode}&v=3` returns the report. Large reports need a wait before it is ready.
+- Optional range: `p` (number of days) or `fd` + `td` (`YYYYMMDD`). Without them, the query's own Client Portal period applies.
+- Limits: 1 request per second and 10 per minute per token (error 1018). Too many failures give error 1025.
+- Errors the connector must handle: 1012 token expired, 1013 IP restriction, 1015 token invalid, 1019 generation in progress (retry), and 1001/1004–1009/1021 (retry later).
+- Token: valid for 6 hours to 1 year. An IP allowlist is set when the token is generated. One token covers every query on the account.
+- Still open: the field map, the report's as-of time, and same-day trades. These need a real report (steps 1 and 2).
+
+**Backend outbound IP** (step 3): still open. This Mac has no production SSH settings. Read the server's public IP from Coolify. If the IP ever changes, Flex returns error 1013, and the connector must show it as "IP changed", not as a generic failure.
+
+**Tiger OAuth2** (from Tiger's public discovery document and the Python SDK source):
+
+- Discovery: `https://openapi-oauth2.tigerfintech.com/.well-known/oauth-authorization-server`.
+- Scopes: `api.basic:read`, `api.quote:read`, `api.news:read`, `api.account:read`, `api.trade:read`, `api.trade:write`. Read-only means requesting only `api.basic:read api.account:read api.trade:read`.
+- **Do not use the SDK's login.** The official SDK requests every scope the server supports, including `api.trade:write`. Our client requests only the read scopes, and it refuses and revokes any token that carries `api.trade:write`.
+- Flows: authorization code with PKCE (S256), **device code** and refresh tokens. Clients register themselves as public clients (RFC 7591, no secret). The device flow lets the backend run the login without a redirect URI: Settings shows a code, and the owner approves on Tiger's site.
+- API calls: `POST https://openapi.tigerfintech.com/gateway` with `Authorization: Bearer <token>`. The body has `method`, `version`, `charset`, `timestamp` and `biz_content` (a JSON string), with no `tiger_id` or signature. Read methods include `accounts`, `positions`, `assets`, `prime_assets`, `orders` and `order_transactions`. The Node SDK is not needed.
+- Tiger's docs say OAuth2 is for individual users only. Institutional accounts must use signature keys, which are not allowed here.
+- Still open (step 4, needs the owner's Tiger login): whether a TBSG account can sign in, whether the consent screen honours read-only scopes, the real refresh-token lifetime (docs say 15 days), and the gateway `version` string.
+
+### Phase 1: common snapshot, no behavior change
+
+1. Add `BrokerSnapshot` and a Zod schema. → verify: unit tests for valid and hostile input.
+2. Add an adapter from today's `IbkrCapture` to `BrokerSnapshot`. Make `reconcileIbkrInTransaction` reconcile from `BrokerSnapshot`. → verify: the existing IBKR tests pass unchanged before and after.
+3. Generalize the cash anchor and holding selection by `storageLocation` (today hard-coded to `'IBKR'`, `ibkrSyncService.ts:90`). → verify: Tiger rows are never touched by an IBKR run, and the reverse.
+
+### Phase 2: IBKR Flex connector
+
+1. `brokers/ibkrFlex.ts`: `SendRequest` → poll `GetStatement` → parse XML → `BrokerSnapshot`. Respect IBKR's Flex rate limits. Fail closed on unknown sections or non-stock positions (send them to review, as today). → verify: fixture tests from the Phase 0 XML.
+2. Credential storage (if Decision A = server): new `BrokerCredential` table (userId, connector, encrypted token, query id, expiry, last 4 characters). Owner-only routes. Never return or log the token. Scrub it from Sentry. → verify: an ownership test and a "token never in a response" test.
+3. Verification: preview Flex snapshots without applying them, and diff each one against the latest Codex run. → verify: at least 3 daily diffs show no unexplained difference.
+4. Switch over: Flex applies through the same review, checkpoint and verify steps. The daily schedule and **Sync IBKR** (desktop and phone) use Flex. → verify: one scheduled run and one on-demand run reach "Synced and verified".
+
+### Phase 3: Tiger connector
+
+- OAuth2 path (if Phase 0 passes): the owner connects Tiger in Settings through the device flow, requesting only the read scopes. The backend stores the refresh token like the Flex token and refreshes access tokens itself. Settings shows "Reconnect Tiger" before the refresh token expires.
+- Statement path (fallback): add a Tiger parser next to the unit-trust parsers in `statementParsers/`, following the same linear-regex and size rules.
+- → verify: a Tiger run changes only `storageLocation = 'Tiger'` rows, and restore works.
+
+### Phase 4: demote the Codex path to a manual backup
+
+1. Turn off Merlin's daily worker schedule with `npm run ibkr:worker:remove`. That command keeps the keys and private evidence. → verify: no Codex run appears the next morning, and the Flex run does.
+2. Keep the helper, worker, pairing and permit code and their tests. Do not delete them.
+3. Add a short "Use the Mac backup" section to the IBKR runbook. → verify: one manual backup run reaches "Synced and verified".
+
+## Security checklist
+
+- No connector can place, change or cancel an order. The broker enforces this, not only our code.
+- Tokens encrypted at rest, never sent to the frontend after saving, never logged.
+- One credential per user and connector. Ownership checks on every route (`id` + `req.userId`).
+- Rate-limit manual "Sync now" requests per user.
+- Every apply keeps today's checkpoint, readback verification and restore.
