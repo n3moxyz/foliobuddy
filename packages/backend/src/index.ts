@@ -33,6 +33,7 @@ import {
   startFxRateJob,
   startPriceHistoryCleanupJob,
   startXPostJobs,
+  startFlexComparisonJob,
   createMissingSnapshots,
 } from './services/scheduler.js';
 import { socketService } from './services/socketService.js';
@@ -177,6 +178,7 @@ async function startServer() {
       startFxRateJob();
       startPriceHistoryCleanupJob();
       startXPostJobs();
+      startFlexComparisonJob();
 
       // Delay slightly to ensure DB connection is settled before catch-up runs
       setTimeout(() => {

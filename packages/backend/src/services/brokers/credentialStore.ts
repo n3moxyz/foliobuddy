@@ -19,7 +19,8 @@ import type { BrokerConnector, BrokerSnapshot } from './snapshot.js';
  * The only module that reads or writes the BrokerCredential table.
  * `brokerCredentials.test.ts` fails if any other source file names it.
  *
- * - Every query is keyed by the caller's user id.
+ * - Every query is keyed by the caller's user id. The one exception, {@link ibkrFlexUserIds},
+ *   is for the daily job and returns user ids only.
  * - Status reads select status columns only, never the ciphertext or IV.
  * - The token is decrypted in one place: the argument of the connector call in
  *   {@link fetchStoredIbkrFlexSnapshot}. It is never returned, stored or logged.
@@ -113,6 +114,15 @@ export async function ibkrFlexCredentialStatus(userId: string): Promise<IbkrFlex
     select: STATUS_FIELDS,
   });
   return row ? statusOf(row) : null;
+}
+
+/** Users with a saved Flex credential, for the daily comparison job. Ids only. */
+export async function ibkrFlexUserIds(): Promise<string[]> {
+  const rows = await prisma.brokerCredential.findMany({
+    where: { connector: IBKR_FLEX },
+    select: { userId: true },
+  });
+  return rows.map((row) => row.userId);
 }
 
 /** Deletes the user's Flex credential. Returns false when there was none. */

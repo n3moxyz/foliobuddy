@@ -30,6 +30,7 @@ model User {
   ibkrSyncDevices  IbkrSyncDevice[]
   portfolioGroupOrders PortfolioGroupOrder[]
   brokerCredentials BrokerCredential[]
+  brokerComparisons BrokerComparison[]
 }
 
 // One broker-limited, read-only credential per user and connector. Only
@@ -62,6 +63,30 @@ model BrokerCredential {
   updatedAt      DateTime  @updatedAt
 
   @@id([userId, connector])
+}
+
+// Phase 2 step 3 of docs/plans/2026-12-01-read-only-broker-connectors.md: one IBKR Flex
+// report compared with the Codex sync closest to it. Applies nothing. Details hold the
+// differing symbols, quantities and cash, so they are as private as the positions.
+// services/brokers/flexComparison.ts keeps the newest 30 per user and connector.
+model BrokerComparison {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // 'ibkr-flex'
+  connector  String
+  // The Flex report's close, and the Codex sync run it was compared with. No relation:
+  // the comparison stays readable after that run is restored.
+  flexAsOf   DateTime
+  codexRunId String
+  codexAsOf  DateTime
+  // 'match' | 'explained' | 'differs'
+  result     String
+  details    Json
+  createdAt  DateTime @default(now())
+
+  // Also serves every read: each lists or prunes by user, connector and flexAsOf.
+  @@unique([userId, connector, flexAsOf, codexRunId])
 }
 
 model PortfolioGroupOrder {
