@@ -137,8 +137,10 @@ function DifferenceTable({ comparison }: { comparison: FlexComparison }) {
           ? shares(d.codex)
           : price(d.codex, d.currency),
       explained: d.explained,
-      // FolioBuddy takes cost from the statement, so a cost difference is never a fault.
-      status: d.field === 'avgCost' && d.explained ? 'Statement cost used' : status(d.explained),
+      // A statement cost differs from the live average by design. The sync takes the
+      // statement's only while the holding has not traded since its close.
+      status:
+        d.field === 'avgCost' && d.explained ? 'Expected: statement cost' : status(d.explained),
     })),
     ...details.cash.map((d) => ({
       item: `${d.currency} cash`,

@@ -56,6 +56,15 @@ describe('PositionCostChanges', () => {
     expect(statement).toHaveTextContent(/8\.50.*to.*8\.18/);
   });
 
+  it('adds decimals until two close costs look different', async () => {
+    vi.mocked(api.getPositionCostChanges).mockResolvedValue([
+      { ...NOTES[0], previousAvgCostNative: 1250.004, avgCostNative: 1250.001 },
+    ]);
+    mount();
+    const [note] = await screen.findAllByRole('listitem');
+    expect(note).toHaveTextContent(/1,250\.004.*to.*1,250\.001/);
+  });
+
   it('masks the costs while values are hidden', async () => {
     usePrivacyStore.setState({ valuesHidden: true });
     mount();

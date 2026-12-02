@@ -146,7 +146,7 @@ describe('Flex vs Codex comparisons', () => {
     fireEvent.click(await screen.findByText(/^Explained/));
     const table = screen.getByRole('table');
     expect(table).toHaveTextContent('9999.T average cost');
-    expect(table).toHaveTextContent('Statement cost used');
+    expect(table).toHaveTextContent('Expected: statement cost');
     expect(table).not.toHaveTextContent('Unexplained');
   });
 
