@@ -223,9 +223,72 @@ Files under `packages/backend/src/services/brokers/`:
 
 ### Phase 3: Tiger connector
 
-- OAuth2 path (if Phase 0 passes): the owner connects Tiger in Settings through the device flow, requesting only the read scopes. The backend stores the refresh token like the Flex token and refreshes access tokens itself. Settings shows "Reconnect Tiger" before the refresh token expires.
-- Statement path (fallback): add a Tiger parser next to the unit-trust parsers in `statementParsers/`, following the same linear-regex and size rules.
-- → verify: a Tiger run changes only `storageLocation = 'Tiger'` rows, and restore works.
+Phase 0 passed, so Phase 3 uses the OAuth2 path. The statement path stays a fallback: a Tiger parser next to the unit-trust parsers in `statementParsers/`, with the same linear-regex and size rules.
+
+1. ✅ **Done 2026-12-02.** `brokers/tigerOAuth.ts`: gateway reads (accounts, positions, prime_assets, filled_orders) with an access token → `BrokerSnapshot`. Fail closed on non-stock holdings, unknown markets, shorts and cash or securities that do not tally. → `tigerOAuth.test.ts` and `tigerSnapshot.test.ts`, with synthetic fixtures (`__tests__/helpers/tiger.ts`). Details below.
+2. Credential storage: the owner connects Tiger in Settings through the device flow, requesting only the read scopes. The backend stores the refresh token in Phase 2's credential table and refreshes access tokens itself. Settings shows "Reconnect Tiger" before the refresh token expires. Bind the credential to the Tiger account chosen at connect time.
+3. Reconciliation: parameterize the storage location (with the Tiger contract-id and cash columns, a migration). → verify: a Tiger run changes only `storageLocation = 'Tiger'` rows, an IBKR run never touches them, and restore works.
+4. Verification against real replies, as Phase 2 step 3 does for Flex: preview Tiger snapshots without applying them. Start with the open items below.
+
+#### Phase 3 step 1: what was built and decided
+
+Files under `packages/backend/src/services/brokers/`:
+
+| File               | Job                                                                                    |
+| ------------------ | -------------------------------------------------------------------------------------- |
+| `tigerOAuth.ts`    | Token checks, gateway calls, retries, rate limit, error mapping. Exports the connector |
+| `tigerSnapshot.ts` | Gateway replies → `BrokerSnapshot`, with every fail-closed check                       |
+
+`tigerOAuthConnector.fetchSnapshot({ accessToken, account })` implements `BrokerConnector`. `account` is the Tiger account id chosen when the owner connects. Refresh, storage, routes and the scheduler come in later steps.
+
+**Read-only check.** Before any request, the connector decodes the JWT payload without verifying it. Tiger enforces the scopes, so this check only ever refuses.
+
+- Every scope in the `scope` claim must match `api.<name>:read`. A missing or empty claim is refused too (409, `not-read-only`).
+- Why an allowlist, not a check for the trade-write scope: it also refuses any write scope Tiger adds later. It also keeps that scope's literal name out of `services/brokers/`, so the "no order calls" scan in `brokerSnapshot.test.ts` stays strict.
+- A token whose `exp` is less than 60 s away is refused as expired. A token that is not a JWT is refused as invalid.
+
+**Read order and times.** Tiger data is live, so the connector reads positions twice:
+
+1. `accounts`: the saved account must be in the token's grant, listed once, with `accountType` `STANDARD`. Paper and global accounts get a 422.
+2. `positions` (`sec_type` `STK`). `readStartedAt` is when this read started.
+3. `prime_assets`.
+4. `positions` again. `asOf` is when this read ended. Both reads must show the same contracts, quantities and costs, or the sync gets a 409 "sync again".
+5. `filled_orders` (`sec_type` `STK`) from `asOf` − 90 days to `asOf`, following `nextPageToken`. `executionsFrom` is the start of that window.
+
+**Holdings.** Only `secType` `STK` with multiplier 1. Shorts and other asset classes get a 422.
+
+- Quantity is `positionQty`. Tiger marks `position` and `positionScale` as deprecated.
+- Cost is `averageCostByAverage`, the average-cost basis that FolioBuddy keeps. `averageCost` is first-in, first-out.
+- `marketValue` must equal `positionQty` × `latestPrice` (the Codex allowance).
+- `instrumentId` is `contractId`. It must be a whole number from 1 to the Int32 maximum, or the snapshot is refused.
+- Markets map through the IBKR venue table (`ibkrVenue`): `US` → USD with no suffix, `SG` → SGD with `.SI`. Any other market (for example `HK`), a currency that does not match, or a ticker with a dot (Tiger writes class shares with a dot, Yahoo with a dash) gets a 422.
+
+**Cash and the securities tally.** The source is the `S` (securities) segment of `prime_assets`.
+
+- Its `currency` is the base currency. Each `currencyAssets` row gives a cash balance and `forexRate` (that currency → base). A zero-balance row without a rate is skipped. A non-zero row or a held currency without a rate gets a 422.
+- Currency cash × rate must tally with the segment's `cashBalance`. The stock market values × rate must tally with its `grossPositionValue`. Both use the Codex allowances (1% plus a small absolute amount), because the values are live and Tiger's docs show some rates with only 3 digits.
+- The securities tally is how the connector catches options, warrants and funds. It reads only stock positions, and Tiger counts everything in the segment total.
+- Every other segment must hold nothing. The one exception: fund-segment cash, when the securities segment lists `FUND` in `consolidatedSegTypes` (Tiger's default), because the securities segment already includes it.
+- A non-USD base needs a USD rate row for `baseToUsd`.
+
+**Executions.** One per filled order. The id is Tiger's global order `id`. It exceeds 2^53, so the connector quotes bare numeric `id` values before `JSON.parse`, and no digit is rounded. Quantity is `filledQuantity` ÷ 10^`filledQuantityScale`. The date is `latestTime` (the latest fill). An action other than `BUY`/`SELL` gets a 422. Non-stock orders, unfilled orders and fills after `asOf` are left out.
+
+**Fetch.**
+
+- `POST https://openapi.tigerfintech.com/gateway`, gateway version `2.0`, `Authorization: Bearer`. `timestamp` is UTC+8, as the Phase 0 spike sent it. Redirects are refused. Replies are capped at 5 MB and must be valid UTF-8. `data` may be an object or a JSON string.
+- Rate limit: Tiger allows 60 calls a minute per method for account reads and 120 for orders. The connector reuses the Flex limiter (one call per 1.1 s and 10 per 61 s for each account and method), which is stricter. One sync makes 5 calls, plus one per extra order page (at most 20 pages).
+- Retried, after 1, 2 and 4 s (Tiger's advice): HTTP 429, 502, 503, 504 and Tiger codes 5 (rate limited) and 2 (Tiger's own read timeout). Nothing else is retried.
+- Errors (`TigerOAuthError.reason`): `token-expired`, `token-invalid` (HTTP 401, code 2400) and `not-read-only` (all 409). `forbidden` (HTTP 403, code 4, 409). `account` (409 or 422). `changed` (409). `rate-limited` (429). `unavailable` (503). `rejected` (502: codes 1, 1000, 1010 and anything unknown). `unsupported` (422).
+
+**Token secrecy.** Every error is fixed text with no `cause`. The token goes only into the Authorization header. `tigerOAuth.test.ts` plants the token and the account id in fetch errors, HTTP error pages, Tiger error messages and refused data, then checks the message, stack, `inspect` output and every logger call. Two deliberately planted leaks (the fetch error text in a message, the token in a log call) made 4 of those tests fail. No Tiger URL carries the token, but `lib/sentry.ts` excludes the whole `tigerfintech.com` domain anyway, so broker calls stay out of Sentry.
+
+**Open for later steps.**
+
+- Built from Tiger's public docs and the Phase 0 field names only. No raw Tiger reply was saved, and the spike token expired. Step 4 must confirm against a real reply: the `prime_assets` segments (`currencyAssets`, `forexRate` direction, fund-cash consolidation), `marketValue` = `positionQty` × `latestPrice`, bare numeric order ids, `latestTime` as the fill time, the `filledQuantityScale` meaning and the `nextPageToken` name. Any mismatch fails closed (422), so nothing wrong is written in the meantime.
+- Tiger's docs do not say how the gateway answers an expired bearer token. The connector refuses expired tokens itself. A different reply maps to `rejected` until a real one is seen.
+- `filled_orders` may filter by order creation time. A good-till-cancelled order placed before the window and filled inside it would be missing. Reconciliation then asks for review instead of closing the holding, so the risk is a review prompt, not a wrong write.
+- When Phase 2 step 2's `accountRef` lands, set it to the last 4 characters of the Tiger account, so a saved credential refuses another account.
+- The connector imports `FlexRateLimiter` from `ibkrFlex.ts`. Once Phase 2 step 2 merges, move it to a broker-neutral file and name.
 
 ### Phase 4: demote the Codex path to a manual backup
 

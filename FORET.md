@@ -1,5 +1,15 @@
 # FOR[ET].md - FolioBuddy
 
+## Tiger reads become broker snapshots (2 December 2026)
+
+Phase 3 of the read-only broker plan starts with a Tiger connector. It takes a read-only OAuth2 access token, reads the account through Tiger's gateway and returns the shared `BrokerSnapshot`. Like the Flex connector, it is not wired to a route or schedule yet. The decisions live in the Phase 3 section of `docs/plans/2026-12-01-read-only-broker-connectors.md`.
+
+The quiet trap was the order ids. Tiger's global order id is a 17-digit number, and JavaScript numbers lose whole digits above 2^53 (about 9 × 10^15). `JSON.parse` would turn two different orders into the same id without any error. The connector quotes bare `"id"` numbers before parsing, so they stay text. Any API that hands out big numeric ids deserves the same suspicion.
+
+Two smaller lessons. To refuse a token that can trade, the connector does not look for the one bad scope. It requires every scope to look like `api.<name>:read`, so a write scope Tiger adds next year is refused too. Allowlists age better than denylists. And Tiger's data is live, not an end-of-day report, so the connector reads positions twice around the cash read and refuses the sync if they differ. That is the same trick the Codex IBKR path uses: two matching reads prove nothing moved in between.
+
+This connector was built from Tiger's docs and the Phase 0 field names, without a real reply. So every unexpected shape fails closed, and checking a real reply is a listed step before it goes live.
+
 ## IBKR Flex reports become broker snapshots (2 December 2026)
 
 Phase 2 of the read-only broker plan starts with a connector that downloads an IBKR Activity Flex report and turns it into the shared `BrokerSnapshot`. It is not wired to any route or schedule yet. The decisions live in `docs/plans/2026-12-01-read-only-broker-connectors.md`.

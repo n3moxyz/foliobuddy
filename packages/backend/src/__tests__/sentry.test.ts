@@ -15,6 +15,7 @@ vi.mock('../lib/logger.js', () => ({
 
 const { initSentry, isUnrecordedFetch } = await import('../lib/sentry.js');
 const { IBKR_FLEX_BASE_URL } = await import('../services/brokers/ibkrFlex.js');
+const { TIGER_GATEWAY_URL } = await import('../services/brokers/tigerOAuth.js');
 
 describe('Sentry setup', () => {
   afterEach(() => {
@@ -48,6 +49,14 @@ describe('Sentry setup', () => {
     expect(isUnrecordedFetch('https://interactivebrokers.com.example.org/x')).toBe(false);
   });
 
+  it('never records Tiger broker fetches', () => {
+    expect(isUnrecordedFetch(TIGER_GATEWAY_URL)).toBe(true);
+    for (const host of ['openapi-oauth2.tigerfintech.com', 'TIGERFINTECH.COM.'])
+      expect(isUnrecordedFetch(`https://${host}/token`)).toBe(true);
+    expect(isUnrecordedFetch('https://nottigerfintech.com/x')).toBe(false);
+    expect(isUnrecordedFetch('https://tigerfintech.com.example.org/x')).toBe(false);
+  });
+
   it('wires that filter into the fetch integration', () => {
     vi.stubEnv('SENTRY_DSN', 'https://public@example.ingest.sentry.io/1');
 
@@ -58,6 +67,7 @@ describe('Sentry setup', () => {
     ];
     expect(options.ignoreOutgoingRequests('https://api.twitterapi.io/twitter/x')).toBe(true);
     expect(options.ignoreOutgoingRequests(`${IBKR_FLEX_BASE_URL}/SendRequest?t=x`)).toBe(true);
+    expect(options.ignoreOutgoingRequests(TIGER_GATEWAY_URL)).toBe(true);
     expect(mocks.init).toHaveBeenCalledWith(
       expect.objectContaining({ integrations: [expect.objectContaining({ name: 'NodeFetch' })] })
     );
