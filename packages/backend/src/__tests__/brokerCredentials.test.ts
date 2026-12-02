@@ -45,7 +45,11 @@ describe('broker credential boundary', () => {
     const index = read(join(SRC, 'index.ts'));
     const mounts = index.split('\n').filter((line) => line.includes('brokersRouter)'));
     expect(mounts).toEqual(["v1Router.use('/brokers', ensureUser, brokersRouter);"]);
-    expect(index).toContain("app.use('/api/v1/brokers', brokersErrorHandler);");
+    // The broker handler must run first: the shared one logs messages and reports to Sentry,
+    // and a body-parser message quotes the request body.
+    const brokerHandler = index.indexOf("app.use('/api/v1/brokers', brokersErrorHandler);");
+    expect(brokerHandler).toBeGreaterThan(-1);
+    expect(index.indexOf('app.use(errorHandler);')).toBeGreaterThan(brokerHandler);
     for (const file of ['routes/agent.ts', 'middleware/agentAuth.ts'])
       expect(read(join(SRC, file)), file).not.toMatch(/brokers\/|credential/i);
   });

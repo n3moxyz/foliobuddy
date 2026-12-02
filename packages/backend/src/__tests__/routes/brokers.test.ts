@@ -120,6 +120,7 @@ describe('save', () => {
       lastResultAt: null,
       testing: false,
     });
+    expect(response.headers['cache-control']).toBe('no-store');
     const row = table.current!.row(ALICE)!;
     expect(row).toMatchObject({ queryId: QUERY, tokenLast4: 'cdef', keyVersion: 1 });
     expect(row.iv).toHaveLength(12);
@@ -180,6 +181,7 @@ describe('status and disconnect', () => {
       connected: false,
       testing: false,
     });
+    expect(response.headers['cache-control']).toBe('no-store');
   });
 
   it('selects status columns only, never the ciphertext or IV', async () => {

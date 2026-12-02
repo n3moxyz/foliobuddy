@@ -111,6 +111,12 @@ const handle =
 
 const router = Router();
 
+// Broker status is private to one user, so no browser or proxy may keep a copy.
+router.use((_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
+
 router.get(
   '/ibkr-flex',
   handle(async (req, res) => {
