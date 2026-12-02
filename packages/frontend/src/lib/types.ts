@@ -56,6 +56,26 @@ export interface IbkrDeviceEnrollment {
   signature: string;
 }
 
+/**
+ * Settings → IBKR Flex connection, from `GET /brokers/ibkr-flex`. The server never returns
+ * the token: only its last 4 characters, the expiry and the last check.
+ */
+export interface IbkrFlexStatus {
+  /** False when the server has no broker key, so connections are off. */
+  available: boolean;
+  connected?: boolean;
+  /** A check is queued or running on the server. */
+  testing?: boolean;
+  tokenLast4?: string;
+  /** Set by the first successful check. Later tokens must read the same account. */
+  accountIdLast4?: string | null;
+  /** `YYYY-MM-DD`, as the user read it in IBKR. */
+  expiresOn?: string | null;
+  /** `ok`, or a fixed code naming why the last check failed. */
+  lastResult?: string | null;
+  lastResultAt?: string | null;
+}
+
 export interface IbkrSyncDevice {
   deviceId: string;
   cashPositionId: string;
