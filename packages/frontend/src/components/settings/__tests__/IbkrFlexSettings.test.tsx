@@ -15,6 +15,7 @@ vi.mock('@/lib/api', () => ({
     saveIbkrFlex: vi.fn(),
     testIbkrFlex: vi.fn(),
     disconnectIbkrFlex: vi.fn(),
+    getIbkrFlexComparisons: vi.fn(),
   },
 }));
 
@@ -72,6 +73,7 @@ function fillForm(token = ` ${TOKEN} `) {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.getIbkrFlexStatus).mockResolvedValue(NOT_CONNECTED);
+  vi.mocked(api.getIbkrFlexComparisons).mockResolvedValue({ comparisons: [] });
 });
 
 describe('IBKR Flex connection settings', () => {
@@ -226,7 +228,9 @@ describe('IBKR Flex connection settings', () => {
     expect(await screen.findByText('cdef')).toBeInTheDocument();
     expect(screen.getByText('0000')).toBeInTheDocument();
     expect(screen.getByText(/^Expires in 5 days/)).toHaveClass('text-warning');
-    expect(screen.getByRole('status')).toHaveTextContent(/IBKR says this token has expired/);
+    // The comparison list below has a loading status of its own.
+    const statuses = screen.getAllByRole('status').map((element) => element.textContent);
+    expect(statuses).toContainEqual(expect.stringMatching(/IBKR says this token has expired/));
   });
 
   it('points to the query settings when the report does not fit', async () => {

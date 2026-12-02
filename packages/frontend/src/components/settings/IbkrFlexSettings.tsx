@@ -17,6 +17,7 @@ import { formatDateTime } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { DeferredStatus } from '@/components/ui/deferred-status';
 import { QueryErrorNotice } from '@/components/ui/QueryErrorNotice';
+import { FlexComparisons } from './FlexComparisons';
 import { FlexSetupGuide, IbkrFlexForm, type Feedback } from './IbkrFlexForm';
 
 export const IBKR_FLEX_QUERY_KEY = ['brokers', 'ibkr-flex'] as const;
@@ -176,6 +177,7 @@ export function IbkrFlexSettings() {
           onRetry={() => void status.refetch()}
         />
       )}
+      {data?.connected && !replacing && <FlexComparisons checkRunning={checkRunning} />}
       {data?.available && <FlexSetupGuide />}
       {error && (
         <div role="alert" className="space-y-1 text-sm text-destructive">
