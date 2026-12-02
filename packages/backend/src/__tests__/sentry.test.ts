@@ -17,6 +17,7 @@ vi.mock('../lib/logger.js', () => ({
 
 const { initSentry, isPrivateRequestBody, isUnrecordedFetch } = await import('../lib/sentry.js');
 const { IBKR_FLEX_BASE_URL } = await import('../services/brokers/ibkrFlex.js');
+const { TIGER_GATEWAY_URL } = await import('../services/brokers/tigerOAuth.js');
 
 describe('Sentry setup', () => {
   afterEach(() => {
@@ -50,6 +51,14 @@ describe('Sentry setup', () => {
     expect(isUnrecordedFetch('https://interactivebrokers.com.example.org/x')).toBe(false);
   });
 
+  it('never records Tiger broker fetches', () => {
+    expect(isUnrecordedFetch(TIGER_GATEWAY_URL)).toBe(true);
+    for (const host of ['openapi-oauth2.tigerfintech.com', 'TIGERFINTECH.COM.'])
+      expect(isUnrecordedFetch(`https://${host}/token`)).toBe(true);
+    expect(isUnrecordedFetch('https://nottigerfintech.com/x')).toBe(false);
+    expect(isUnrecordedFetch('https://tigerfintech.com.example.org/x')).toBe(false);
+  });
+
   it('keeps no request body for broker credential routes, whose bodies carry tokens', () => {
     for (const url of [
       '/api/v1/brokers',
@@ -74,6 +83,7 @@ describe('Sentry setup', () => {
     ];
     expect(fetchOptions.ignoreOutgoingRequests('https://api.twitterapi.io/twitter/x')).toBe(true);
     expect(fetchOptions.ignoreOutgoingRequests(`${IBKR_FLEX_BASE_URL}/SendRequest?t=x`)).toBe(true);
+    expect(fetchOptions.ignoreOutgoingRequests(TIGER_GATEWAY_URL)).toBe(true);
     const [httpOptions] = mocks.httpIntegration.mock.calls[0] as [
       { ignoreIncomingRequestBody: (url: string) => boolean },
     ];

@@ -6,8 +6,10 @@ import { logger } from './logger.js';
 // - an X search names every roster handle (X_NEWS_SOURCES) in its query string;
 // - the IBKR Flex Web Service takes the user's Flex token in its query string.
 //   The whole IBKR domain is excluded, so a Flex host change cannot leak a token.
+// - Tiger's gateway takes its OAuth2 token in a header, not the URL. The Tiger domain is
+//   excluded anyway, so broker calls stay out of Sentry and a future Tiger URL cannot leak.
 const UNRECORDED_FETCH_HOSTS = new Set(['api.twitterapi.io']);
-const UNRECORDED_FETCH_DOMAINS = ['interactivebrokers.com'];
+const UNRECORDED_FETCH_DOMAINS = ['interactivebrokers.com', 'tigerfintech.com'];
 
 export function isUnrecordedFetch(url: string): boolean {
   try {
