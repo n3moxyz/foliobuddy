@@ -10,8 +10,8 @@ import { parseBrokerSnapshot, type BrokerSnapshot } from './snapshot.js';
  * Tiger data is live, so the connector reads positions twice, around the account assets:
  * - `readStartedAt` is when the first positions read started. `asOf` is when the second ended.
  * - Both reads must show the same holdings, so cash and holdings come from one moment.
- * - The connector asks only for stock positions. The securities tally against the account
- *   segment catches anything else (options, warrants, funds), because Tiger counts it there.
+ * - Each non-stock asset class is read on its own and must hold nothing. Tiger keeps signs in
+ *   segment totals, so offsetting long and short options could cancel out of a tally.
  * - Executions are filled orders from the 90 days before `asOf`. Fills after `asOf` are left
  *   out, because the holdings do not show them yet.
  */
@@ -64,7 +64,6 @@ const M = TIGER_SNAPSHOT_MESSAGES;
 const HOUR_MS = 3_600_000;
 const INT32_MAX = 2_147_483_647; // BrokerSnapshot.instrumentId fits a 32-bit Int column
 const SECURITIES_SEGMENT = 'S';
-const FUND_SEGMENT = 'F';
 /** Below this, a segment amount counts as zero (Tiger prints 2-decimal amounts). */
 const ZERO_AMOUNT = 0.01;
 /** Same allowances as the Codex capture check. Tiger values are live, like Codex reads. */
@@ -107,13 +106,16 @@ const positionSchema = z.object({
 });
 const positionsSchema = z.array(positionSchema).max(200);
 type TigerPosition = z.infer<typeof positionSchema>;
+/** Rows from the non-stock position reads. Only their account and quantity matter. */
+const otherPositionsSchema = z
+  .array(z.object({ account: accountId, positionQty: finite }))
+  .max(1000);
 
 const segmentSchema = z.object({
   category: z.string().max(10),
   currency: z.string().max(10),
   cashBalance: finite,
   grossPositionValue: finite,
-  consolidatedSegTypes: z.array(z.string().max(20)).max(10).nullish(),
   currencyAssets: z
     .array(
       z.object({
@@ -154,6 +156,8 @@ export interface TigerReads {
   asOf: number;
   executionsFrom: number;
   firstPositions: unknown;
+  /** Every row from the non-stock position reads (options, warrants, futures, funds…). */
+  otherPositions: unknown;
   primeAssets: unknown;
   secondPositions: unknown;
   filledOrders: unknown;
@@ -241,23 +245,22 @@ function sameHoldings(first: TigerPosition[], second: TigerPosition[]): boolean 
 
 // ---- Cash ------------------------------------------------------------------------------
 
-/** The securities segment, after checking that no other segment holds anything. */
+/**
+ * The securities segment, after checking that every other segment (funds, futures, digital
+ * currency) holds no cash and no positions. Tiger does not document that one segment's cash
+ * includes another's, so cash anywhere else would be left out of the snapshot.
+ */
 function securitiesSegment(segments: TigerSegment[]): TigerSegment {
   const securities = segments.filter((s) => s.category === SECURITIES_SEGMENT);
   if (securities.length !== 1) unsupported(M.unreadable);
   const [segment] = securities;
-  // With consolidation on (Tiger's default), the securities segment already includes the
-  // fund segment's cash, and its gross value includes fund holdings.
-  const fundCashIncluded = (segment.consolidatedSegTypes ?? []).includes('FUND');
-  for (const other of segments) {
-    if (other === segment) continue;
-    const cashAllowed = other.category === FUND_SEGMENT && fundCashIncluded;
+  for (const other of segments)
     if (
-      Math.abs(other.grossPositionValue) >= ZERO_AMOUNT ||
-      (!cashAllowed && Math.abs(other.cashBalance) >= ZERO_AMOUNT)
+      other !== segment &&
+      (Math.abs(other.grossPositionValue) >= ZERO_AMOUNT ||
+        Math.abs(other.cashBalance) >= ZERO_AMOUNT)
     )
       unsupported(M.segments);
-  }
   return segment;
 }
 
@@ -377,14 +380,17 @@ function checkWindow(reads: TigerReads) {
 export function tigerSnapshot(reads: TigerReads): BrokerSnapshot {
   checkWindow(reads);
   const first = parse(positionsSchema, reads.firstPositions);
+  const others = parse(otherPositionsSchema, reads.otherPositions);
   const second = parse(positionsSchema, reads.secondPositions);
   const assets = parse(primeAssetsSchema, reads.primeAssets);
   const orders = parse(ordersSchema, reads.filledOrders);
   if (
     assets.accountId !== reads.account ||
-    [...first, ...second].some((p) => p.account !== reads.account)
+    [...first, ...others, ...second].some((p) => p.account !== reads.account)
   )
     unsupported(M.unreadable);
+  // Any open non-stock row, long or short. Closed (zero) rows carry nothing.
+  if (others.some((p) => p.positionQty !== 0)) unsupported(M.nonStock);
 
   const holdings = tigerHoldings(second);
   if (!sameHoldings(first, second)) throw new TigerOAuthError('changed', M.changed, 409);

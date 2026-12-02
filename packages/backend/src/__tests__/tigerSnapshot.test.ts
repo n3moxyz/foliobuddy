@@ -18,8 +18,12 @@ import {
 } from './helpers/tiger.js';
 
 type Row = Record<string, unknown>;
-type Mutable = Omit<TigerReads, 'firstPositions' | 'secondPositions' | 'filledOrders'> & {
+type Mutable = Omit<
+  TigerReads,
+  'firstPositions' | 'otherPositions' | 'secondPositions' | 'filledOrders'
+> & {
   firstPositions: Row[];
+  otherPositions: Row[];
   secondPositions: Row[];
   primeAssets: Row & { segments: Row[] };
   filledOrders: Row[];
@@ -168,13 +172,21 @@ describe('tigerSnapshot', () => {
     expect(snapshot.holdings).toHaveLength(2);
   });
 
-  it('allows fund cash only when the securities segment consolidates it', () => {
-    const fundCash = (consolidated: string[]) => (reads: Mutable) => {
-      securities(reads).consolidatedSegTypes = consolidated;
+  it('refuses cash in the fund segment, even when Tiger says it is consolidated', () => {
+    // Tiger does not document that consolidation folds fund cash into the securities
+    // segment, so the snapshot could leave it out.
+    const error = refusal((reads) => {
+      securities(reads).consolidatedSegTypes = ['SEC', 'FUND'];
       reads.primeAssets.segments[1] = fundSegment({ cashBalance: 50 });
-    };
-    expect(snapshotOf(fundCash(['SEC', 'FUND'])).cash.baseCash).toBe(700);
-    expect(refusal(fundCash(['SEC']))).toMatchObject({ statusCode: 422, message: M.segments });
+    });
+    expect(error).toMatchObject({ statusCode: 422, message: M.segments });
+  });
+
+  it('accepts closed rows from the non-stock reads', () => {
+    const snapshot = snapshotOf((reads) => {
+      reads.otherPositions = [positionRow({ secType: 'OPT', positionQty: 0, marketValue: 0 })];
+    });
+    expect(snapshot.holdings).toHaveLength(2);
   });
 
   it.each<[string, (reads: Mutable) => void, string]>([
@@ -231,6 +243,36 @@ describe('tigerSnapshot', () => {
       'stock values that do not reach the segment total',
       (reads) => (securities(reads).grossPositionValue = 2500),
       M.securitiesTally,
+    ],
+    [
+      'an open option from the non-stock reads',
+      (reads) => (reads.otherPositions = [positionRow({ secType: 'OPT', multiplier: 100 })]),
+      M.nonStock,
+    ],
+    [
+      // Signed values cancel in Tiger's segment total, so the tally alone would pass.
+      'offsetting long and short options',
+      (reads) =>
+        (reads.otherPositions = [
+          positionRow({ secType: 'OPT', multiplier: 100, positionQty: 1, marketValue: 500 }),
+          positionRow({ secType: 'OPT', multiplier: 100, positionQty: -1, marketValue: -500 }),
+        ]),
+      M.nonStock,
+    ],
+    [
+      'a fund holding from the non-stock reads',
+      (reads) => (reads.otherPositions = [{ account: TIGER_ACCOUNT, positionQty: 0.5 }]),
+      M.nonStock,
+    ],
+    [
+      'a non-stock row for another account',
+      (reads) => (reads.otherPositions = [{ account: '1', positionQty: 0 }]),
+      M.unreadable,
+    ],
+    [
+      'a non-stock row without a quantity',
+      (reads) => (reads.otherPositions = [{ account: TIGER_ACCOUNT }]),
+      M.unreadable,
     ],
     [
       'fund holdings in their own segment',
@@ -361,7 +403,7 @@ describe('tigerSnapshot', () => {
     const snapshot = snapshotOf((reads) => {
       reads.account = '99990001';
       bothReads((p) => p.forEach((row) => (row.account = 99990001)))(reads);
-      securities(reads).consolidatedSegTypes = null;
+      (securities(reads).currencyAssets as Row[])[2].forexRate = null;
       reads.primeAssets.segments = [securities(reads)];
       reads.filledOrders[0].filledQuantityScale = null;
     });

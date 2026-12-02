@@ -11,13 +11,17 @@ import {
   TIGER_FETCH_MESSAGES as M,
   TIGER_GATEWAY_URL,
   TIGER_MAX_ORDER_PAGES,
+  TIGER_NON_STOCK_SEC_TYPES,
   TIGER_ORDER_HISTORY_MS,
   TIGER_RETRY_DELAYS_MS,
   TigerOAuthError,
   fetchTigerOAuthSnapshot,
   tigerOAuthConnector,
 } from '../services/brokers/tigerOAuth.js';
-import { tigerSnapshot } from '../services/brokers/tigerSnapshot.js';
+import {
+  TIGER_SNAPSHOT_MESSAGES as SNAPSHOT_MESSAGES,
+  tigerSnapshot,
+} from '../services/brokers/tigerSnapshot.js';
 import {
   TIGER_ACCOUNT as ACCOUNT,
   TIGER_FIXTURE_NOW as NOW,
@@ -46,7 +50,12 @@ const accounts = ok({ items: accountRows() });
 const positions = ok({ items: tigerPositions() });
 const assets = ok(primeAssets());
 const orders = ok({ items: tigerOrders() });
-const happy = (): Reply[] => [accounts, positions, assets, positions, orders];
+const noRows = ok({ items: [] });
+/** One empty reply for each non-stock class the connector reads. */
+const nonStockReads = (): Reply[] => TIGER_NON_STOCK_SEC_TYPES.map(() => noRows);
+/** Every reply before the first filled-orders page. */
+const beforeOrders = (): Reply[] => [accounts, positions, ...nonStockReads(), assets, positions];
+const happy = (): Reply[] => [...beforeOrders(), orders];
 
 interface SentRequest {
   at: number;
@@ -111,6 +120,7 @@ describe('fetchTigerOAuthSnapshot', () => {
     expect(h.requests.map((r) => r.body.method)).toEqual([
       'accounts',
       'positions',
+      ...TIGER_NON_STOCK_SEC_TYPES.map(() => 'positions'),
       'prime_assets',
       'positions',
       'filled_orders',
@@ -119,6 +129,10 @@ describe('fetchTigerOAuthSnapshot', () => {
     expect(h.requests.map((r) => r.biz)).toEqual([
       {},
       { account: ACCOUNT, sec_type: 'STK' },
+      ...['OPT', 'WAR', 'IOPT', 'FUT', 'FOP', 'FUND', 'CC'].map((secType) => ({
+        account: ACCOUNT,
+        sec_type: secType,
+      })),
       { account: ACCOUNT },
       { account: ACCOUNT, sec_type: 'STK' },
       {
@@ -135,6 +149,7 @@ describe('fetchTigerOAuthSnapshot', () => {
         asOf,
         executionsFrom: asOf - TIGER_ORDER_HISTORY_MS,
         firstPositions: tigerPositions(),
+        otherPositions: [],
         primeAssets: primeAssets(),
         secondPositions: tigerPositions(),
         filledOrders: tigerOrders(),
@@ -183,6 +198,7 @@ describe('fetchTigerOAuthSnapshot', () => {
     const h = harness([
       asString({ items: accountRows() }),
       positions,
+      ...nonStockReads(),
       asString(primeAssets()),
       positions,
       asString({ items: tigerOrders() }),
@@ -197,16 +213,13 @@ describe('fetchTigerOAuthSnapshot', () => {
   it('follows the next page token with the same filters', async () => {
     const [firstOrder, secondOrder] = tigerOrders();
     const h = harness([
-      accounts,
-      positions,
-      assets,
-      positions,
+      ...beforeOrders(),
       ok({ items: [firstOrder], nextPageToken: 'page-2' }),
       ok({ items: [secondOrder], nextPageToken: '' }),
     ]);
     const snapshot = await h.run();
     expect(snapshot.executions).toHaveLength(2);
-    const [page1, page2] = h.requests.slice(4).map((r) => r.biz);
+    const [page1, page2] = h.requests.slice(beforeOrders().length).map((r) => r.biz);
     expect(page2).toEqual({ ...page1, page_token: 'page-2' });
   });
 
@@ -214,18 +227,18 @@ describe('fetchTigerOAuthSnapshot', () => {
     const pages = Array.from({ length: TIGER_MAX_ORDER_PAGES }, (_, i) =>
       ok({ items: [], nextPageToken: `page-${i + 2}` })
     );
-    const h = harness([accounts, positions, assets, positions, ...pages]);
+    const h = harness([...beforeOrders(), ...pages]);
     expect(await failure(h.run())).toMatchObject({
       reason: 'unsupported',
       statusCode: 422,
       message: M.tooManyOrders,
     });
-    expect(h.fetch).toHaveBeenCalledTimes(4 + TIGER_MAX_ORDER_PAGES);
+    expect(h.fetch).toHaveBeenCalledTimes(beforeOrders().length + TIGER_MAX_ORDER_PAGES);
   });
 
   it('refuses a page token that repeats', async () => {
     const page = ok({ items: [], nextPageToken: 'same' });
-    const h = harness([accounts, positions, assets, positions, page, page]);
+    const h = harness([...beforeOrders(), page, page]);
     expect(await failure(h.run())).toMatchObject({ reason: 'rejected', statusCode: 502 });
   });
 
@@ -423,8 +436,20 @@ describe('gateway failures', () => {
 
   it('passes on a snapshot refusal from the mapper', async () => {
     const option = ok({ items: [positionRow({ secType: 'OPT', multiplier: 100 })] });
-    const h = harness([accounts, option, assets, option, orders]);
+    const h = harness([accounts, option, ...nonStockReads(), assets, option, orders]);
     expect(await failure(h.run())).toMatchObject({ reason: 'unsupported', statusCode: 422 });
+  });
+
+  it('refuses an open holding that only a non-stock read returns', async () => {
+    const option = ok({ items: [positionRow({ secType: 'OPT', multiplier: 100 })] });
+    const [first, ...rest] = nonStockReads();
+    expect(first).toBe(noRows);
+    const h = harness([accounts, positions, option, ...rest, assets, positions, orders]);
+    expect(await failure(h.run())).toMatchObject({
+      reason: 'unsupported',
+      statusCode: 422,
+      message: SNAPSHOT_MESSAGES.nonStock,
+    });
   });
 });
 
@@ -444,7 +469,7 @@ describe('token secrecy', () => {
     ],
     [
       'a snapshot FolioBuddy refuses',
-      [accounts, positions, assets, positions, ok({ items: [orderRow({ action: echo })] })],
+      [...beforeOrders(), ok({ items: [orderRow({ action: echo })] })],
     ],
   ];
 

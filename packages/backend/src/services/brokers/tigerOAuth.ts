@@ -29,6 +29,11 @@ const DAY_MS = 86_400_000;
 export const TIGER_ORDER_HISTORY_MS = 90 * DAY_MS;
 /** 20 pages of Tiger's default 100 orders fill the snapshot's 2,000-execution limit. */
 export const TIGER_MAX_ORDER_PAGES = 20;
+/**
+ * Every non-stock `sec_type` Tiger's positions read takes, except `CASH` (currency balances,
+ * which `prime_assets` covers). Each is read on its own and must hold nothing.
+ */
+export const TIGER_NON_STOCK_SEC_TYPES = ['OPT', 'WAR', 'IOPT', 'FUT', 'FOP', 'FUND', 'CC'];
 /** Tiger's advice for rate-limit replies: wait 1 s, 2 s, then 4 s. */
 export const TIGER_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
 /** The gateway reads `timestamp` as China/Singapore time (UTC+8, no daylight saving). */
@@ -82,6 +87,7 @@ const systemClock: Clock = {
  * Tiger counts requests per account and method over 60 s: 60 a minute for the account
  * reads, 120 for filled orders. The Flex limiter is stricter (one per 1.1 s, 10 per 61 s
  * for each key), so one instance keyed by account and method keeps every call inside it.
+ * One sync makes 9 positions reads, which fit in one window.
  */
 const sharedLimiter = new FlexRateLimiter();
 
@@ -372,6 +378,9 @@ export async function fetchTigerOAuthSnapshot(
   const readStartedAt = resolved.clock.now();
   const positionsBiz = { account, sec_type: 'STK' };
   const firstPositions = items(await call('positions', positionsBiz));
+  const otherPositions: unknown[] = [];
+  for (const secType of TIGER_NON_STOCK_SEC_TYPES)
+    otherPositions.push(...items(await call('positions', { account, sec_type: secType })));
   const primeAssets = await call('prime_assets', { account });
   const secondPositions = items(await call('positions', positionsBiz));
   const asOf = resolved.clock.now();
@@ -388,6 +397,7 @@ export async function fetchTigerOAuthSnapshot(
     asOf,
     executionsFrom,
     firstPositions,
+    otherPositions,
     primeAssets,
     secondPositions,
     filledOrders: orders,

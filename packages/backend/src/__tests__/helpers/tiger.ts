@@ -181,6 +181,7 @@ export function tigerReads(): TigerReads {
     asOf,
     executionsFrom: asOf - 90 * DAY_MS,
     firstPositions: tigerPositions(),
+    otherPositions: [],
     primeAssets: primeAssets(),
     secondPositions: tigerPositions(),
     filledOrders: tigerOrders(),

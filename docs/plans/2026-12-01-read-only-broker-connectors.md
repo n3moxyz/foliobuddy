@@ -251,9 +251,10 @@ Files under `packages/backend/src/services/brokers/`:
 
 1. `accounts`: the saved account must be in the token's grant, listed once, with `accountType` `STANDARD`. Paper and global accounts get a 422.
 2. `positions` (`sec_type` `STK`). `readStartedAt` is when this read started.
-3. `prime_assets`.
-4. `positions` again. `asOf` is when this read ended. Both reads must show the same contracts, quantities and costs, or the sync gets a 409 "sync again".
-5. `filled_orders` (`sec_type` `STK`) from `asOf` − 90 days to `asOf`, following `nextPageToken`. `executionsFrom` is the start of that window.
+3. `positions` once for each other class: `OPT`, `WAR`, `IOPT`, `FUT`, `FOP`, `FUND` and `CC`. Any row with a non-zero `positionQty` gets a 422. A closed row (quantity 0) is ignored.
+4. `prime_assets`.
+5. `positions` (`STK`) again. `asOf` is when this read ended. Both stock reads must show the same contracts, quantities and costs, or the sync gets a 409 "sync again".
+6. `filled_orders` (`sec_type` `STK`) from `asOf` − 90 days to `asOf`, following `nextPageToken`. `executionsFrom` is the start of that window.
 
 **Holdings.** Only `secType` `STK` with multiplier 1. Shorts and other asset classes get a 422.
 
@@ -267,8 +268,8 @@ Files under `packages/backend/src/services/brokers/`:
 
 - Its `currency` is the base currency. Each `currencyAssets` row gives a cash balance and `forexRate` (that currency → base). A zero-balance row without a rate is skipped. A non-zero row or a held currency without a rate gets a 422.
 - Currency cash × rate must tally with the segment's `cashBalance`. The stock market values × rate must tally with its `grossPositionValue`. Both use the Codex allowances (1% plus a small absolute amount), because the values are live and Tiger's docs show some rates with only 3 digits.
-- The securities tally is how the connector catches options, warrants and funds. It reads only stock positions, and Tiger counts everything in the segment total.
-- Every other segment must hold nothing. The one exception: fund-segment cash, when the securities segment lists `FUND` in `consolidatedSegTypes` (Tiger's default), because the securities segment already includes it.
+- The securities tally is a second guard, not the only one. The non-stock reads (step 3) catch other asset classes directly. Why both: Tiger keeps signs in segment totals, so a long and a short option of equal value could cancel out and pass the tally.
+- Every other segment must hold nothing: no position value and no cash. An earlier draft accepted fund-segment cash when the securities segment listed `FUND` in `consolidatedSegTypes`. Codex review showed that the connector never adds that cash to the snapshot, so a sync would understate cash. Any other-segment cash now gets a 422 until a real reply shows how Tiger consolidates it.
 - A non-USD base needs a USD rate row for `baseToUsd`.
 
 **Executions.** One per filled order. The id is Tiger's global order `id`. It exceeds 2^53, so the connector quotes bare numeric `id` values before `JSON.parse`, and no digit is rounded. Quantity is `filledQuantity` ÷ 10^`filledQuantityScale`. The date is `latestTime` (the latest fill). An action other than `BUY`/`SELL` gets a 422. Non-stock orders, unfilled orders and fills after `asOf` are left out.
@@ -276,7 +277,7 @@ Files under `packages/backend/src/services/brokers/`:
 **Fetch.**
 
 - `POST https://openapi.tigerfintech.com/gateway`, gateway version `2.0`, `Authorization: Bearer`. `timestamp` is UTC+8, as the Phase 0 spike sent it. Redirects are refused. Replies are capped at 5 MB and must be valid UTF-8. `data` may be an object or a JSON string.
-- Rate limit: Tiger allows 60 calls a minute per method for account reads and 120 for orders. The connector reuses the Flex limiter (one call per 1.1 s and 10 per 61 s for each account and method), which is stricter. One sync makes 5 calls, plus one per extra order page (at most 20 pages).
+- Rate limit: Tiger allows 60 calls a minute per method for account reads and 120 for orders. The connector reuses the Flex limiter (one call per 1.1 s and 10 per 61 s for each account and method), which is stricter. One sync makes 12 calls, plus one per extra order page (at most 20 pages). Nine of them are `positions` reads, which still fit in one limiter window.
 - Retried, after 1, 2 and 4 s (Tiger's advice): HTTP 429, 502, 503, 504 and Tiger codes 5 (rate limited) and 2 (Tiger's own read timeout). Nothing else is retried.
 - Errors (`TigerOAuthError.reason`): `token-expired`, `token-invalid` (HTTP 401, code 2400) and `not-read-only` (all 409). `forbidden` (HTTP 403, code 4, 409). `account` (409 or 422). `changed` (409). `rate-limited` (429). `unavailable` (503). `rejected` (502: codes 1, 1000, 1010 and anything unknown). `unsupported` (422).
 
@@ -284,7 +285,8 @@ Files under `packages/backend/src/services/brokers/`:
 
 **Open for later steps.**
 
-- Built from Tiger's public docs and the Phase 0 field names only. No raw Tiger reply was saved, and the spike token expired. Step 4 must confirm against a real reply: the `prime_assets` segments (`currencyAssets`, `forexRate` direction, fund-cash consolidation), `marketValue` = `positionQty` × `latestPrice`, bare numeric order ids, `latestTime` as the fill time, the `filledQuantityScale` meaning and the `nextPageToken` name. Any mismatch fails closed (422), so nothing wrong is written in the meantime.
+- Built from Tiger's public docs and the Phase 0 field names only. No raw Tiger reply was saved, and the spike token expired. Step 4 must confirm against a real reply: the `prime_assets` segments (`currencyAssets`, `forexRate` direction, how fund cash appears), `marketValue` = `positionQty` × `latestPrice`, bare numeric order ids, `latestTime` as the fill time, the `filledQuantityScale` meaning and the `nextPageToken` name. Any mismatch fails closed (422), so nothing wrong is written in the meantime.
+- The account may not support every non-stock `sec_type`. If Tiger answers one of them with an error instead of an empty list, every sync gets a 502 until step 4 adjusts the list. That fails closed, but it blocks syncs.
 - Tiger's docs do not say how the gateway answers an expired bearer token. The connector refuses expired tokens itself. A different reply maps to `rejected` until a real one is seen.
 - `filled_orders` may filter by order creation time. A good-till-cancelled order placed before the window and filled inside it would be missing. Reconciliation then asks for review instead of closing the holding, so the risk is a review prompt, not a wrong write.
 - When Phase 2 step 2's `accountRef` lands, set it to the last 4 characters of the Tiger account, so a saved credential refuses another account.

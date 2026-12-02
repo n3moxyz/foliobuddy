@@ -8,6 +8,8 @@ The quiet trap was the order ids. Tiger's global order id is a 17-digit number, 
 
 Two smaller lessons. To refuse a token that can trade, the connector does not look for the one bad scope. It requires every scope to look like `api.<name>:read`, so a write scope Tiger adds next year is refused too. Allowlists age better than denylists. And Tiger's data is live, not an end-of-day report, so the connector reads positions twice around the cash read and refuses the sync if they differ. That is the same trick the Codex IBKR path uses: two matching reads prove nothing moved in between.
 
+Codex review caught a blind spot in the first draft. It detected options and funds only through a total: stock values had to add up to the account's position value. But Tiger keeps signs in that total, so a long and a short option of equal value cancel out and the sum still matches. The fix reads each non-stock class directly and refuses any open row. A total is a good second check, but it cannot prove that something is absent.
+
 This connector was built from Tiger's docs and the Phase 0 field names, without a real reply. So every unexpected shape fails closed, and checking a real reply is a listed step before it goes live.
 
 ## IBKR Flex reports become broker snapshots (2 December 2026)
