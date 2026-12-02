@@ -47,6 +47,8 @@ interface IbkrFlexFormProps {
   /** A token is already saved, so this one replaces it. */
   replacing: boolean;
   saving: boolean;
+  /** A check is still running on the server. Saving now would leave the new token unchecked. */
+  checkRunning: boolean;
   error: Feedback | null;
   onSubmit: (values: FlexFormValues) => void;
   onCancel?: () => void;
@@ -56,7 +58,14 @@ interface IbkrFlexFormProps {
  * Collects a Flex token, query ID and expiry. The token lives only in this form's state,
  * which unmounts after a save. Password managers and Sentry session replays skip it.
  */
-export function IbkrFlexForm({ replacing, saving, error, onSubmit, onCancel }: IbkrFlexFormProps) {
+export function IbkrFlexForm({
+  replacing,
+  saving,
+  checkRunning,
+  error,
+  onSubmit,
+  onCancel,
+}: IbkrFlexFormProps) {
   const [values, setValues] = useState<FlexFormValues>(EMPTY);
   const [errors, setErrors] = useState<FlexFormErrors>({});
 
@@ -68,7 +77,7 @@ export function IbkrFlexForm({ replacing, saving, error, onSubmit, onCancel }: I
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (saving) return;
+    if (saving || checkRunning) return;
     const next = normalizeFlexForm(values);
     const found = validateFlexForm(next);
     setErrors(found);
@@ -143,6 +152,11 @@ export function IbkrFlexForm({ replacing, saving, error, onSubmit, onCancel }: I
           The expiry date that IBKR shows for the token.
         </p>
       </div>
+      {checkRunning && (
+        <p role="status" className="text-sm text-muted-foreground">
+          A connection check is still running. You can save once it finishes.
+        </p>
+      )}
       {error && (
         <div role="alert" className="space-y-1 text-sm text-destructive">
           <p className="font-medium">{error.title}</p>
@@ -150,7 +164,12 @@ export function IbkrFlexForm({ replacing, saving, error, onSubmit, onCancel }: I
         </div>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" size="sm" aria-disabled={saving} className="aria-disabled:opacity-50">
+        <Button
+          type="submit"
+          size="sm"
+          aria-disabled={saving || checkRunning}
+          className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+        >
           {saving ? 'Saving…' : 'Save and Check'}
         </Button>
         {onCancel && (

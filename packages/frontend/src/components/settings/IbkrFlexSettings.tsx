@@ -49,12 +49,22 @@ export function IbkrFlexSettings() {
   const [saveError, setSaveError] = useState<Feedback | null>(null);
   const [error, setError] = useState<Feedback | null>(null);
 
-  const store = (next: IbkrFlexStatus) => client.setQueryData(IBKR_FLEX_QUERY_KEY, next);
+  // A status read that started before a change can land after it and undo it. Polling
+  // depends on `testing`, so a stale read could stop it for good. Each change cancels reads
+  // in flight before it starts and again before it stores its own answer, then reads the
+  // server once more.
+  const cancelReads = () => client.cancelQueries({ queryKey: IBKR_FLEX_QUERY_KEY });
+  async function publish(next: IbkrFlexStatus) {
+    await cancelReads();
+    client.setQueryData(IBKR_FLEX_QUERY_KEY, next);
+    void client.invalidateQueries({ queryKey: IBKR_FLEX_QUERY_KEY });
+  }
 
   async function startCheck(session: AuthSession) {
     try {
+      await cancelReads();
       const next = await check.mutateAsync();
-      if (isAuthSessionCurrent(session)) store(next);
+      if (isAuthSessionCurrent(session)) await publish(next);
     } catch (cause) {
       if (!isAuthSessionCurrent(session)) return;
       setError({ title: "Couldn't start the check", description: failureDescription(cause) });
@@ -66,9 +76,10 @@ export function IbkrFlexSettings() {
     setSaveError(null);
     setError(null);
     try {
+      await cancelReads();
       const next = await save.mutateAsync(values);
       if (!isAuthSessionCurrent(session)) return;
-      store(next);
+      await publish(next);
       setReplacing(false);
       toast.success('IBKR Flex token saved');
     } catch (cause) {
@@ -91,9 +102,10 @@ export function IbkrFlexSettings() {
     const session = captureAuthSession();
     setError(null);
     try {
+      await cancelReads();
       await disconnect.mutateAsync();
       if (!isAuthSessionCurrent(session)) return;
-      store({ available: true, connected: false, testing: false });
+      await publish({ available: true, connected: false, testing: false });
       setReplacing(false);
       toast.success('IBKR Flex disconnected');
     } catch (cause) {
@@ -103,6 +115,9 @@ export function IbkrFlexSettings() {
   }
 
   const data = status.data;
+  // The server queues one check per user. A token saved while a check runs would never be
+  // checked (that check's result is dropped for the old token), so saving waits.
+  const checkRunning = !!data?.testing || check.isPending;
   return (
     <section aria-labelledby="ibkr-flex-heading" className="space-y-3">
       <div>
@@ -126,7 +141,7 @@ export function IbkrFlexSettings() {
       ) : data.connected && !replacing ? (
         <ConnectedFlex
           status={data}
-          checking={check.isPending}
+          checkRunning={checkRunning}
           disconnecting={disconnect.isPending}
           onCheck={() => void runCheck()}
           onReplace={() => {
@@ -140,6 +155,7 @@ export function IbkrFlexSettings() {
         <IbkrFlexForm
           replacing={replacing}
           saving={save.isPending}
+          checkRunning={checkRunning}
           error={saveError}
           onSubmit={(values) => void submit(values)}
           onCancel={
@@ -173,7 +189,7 @@ export function IbkrFlexSettings() {
 
 interface ConnectedFlexProps {
   status: IbkrFlexStatus;
-  checking: boolean;
+  checkRunning: boolean;
   disconnecting: boolean;
   onCheck: () => void;
   onReplace: () => void;
@@ -182,7 +198,7 @@ interface ConnectedFlexProps {
 
 function ConnectedFlex({
   status,
-  checking,
+  checkRunning,
   disconnecting,
   onCheck,
   onReplace,
@@ -203,7 +219,7 @@ function ConnectedFlex({
     focusAfterSwap.current = true;
     setConfirming(next);
   };
-  const running = status.testing || checking;
+  const running = checkRunning;
   const expiry = flexExpiry(status.expiresOn);
   const result = flexResult(status.lastResult);
 
@@ -288,7 +304,15 @@ function ConnectedFlex({
             />
             {running ? 'Checking…' : 'Check Connection'}
           </Button>
-          <Button variant="outline" size="sm" onClick={onReplace}>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-disabled={running}
+            className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            onClick={() => {
+              if (!running) onReplace();
+            }}
+          >
             Replace Token
           </Button>
           <Button ref={triggerRef} variant="outline" size="sm" onClick={() => swap(true)}>

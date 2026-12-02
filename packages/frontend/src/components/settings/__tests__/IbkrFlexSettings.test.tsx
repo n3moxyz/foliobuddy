@@ -103,17 +103,22 @@ describe('IBKR Flex connection settings', () => {
   });
 
   it('saves the token, checks it and shows the result', async () => {
-    vi.mocked(api.getIbkrFlexStatus)
-      .mockResolvedValueOnce(NOT_CONNECTED)
-      .mockResolvedValue(
-        connected({
+    // A small model of the server: each route reads or changes this state.
+    let server: IbkrFlexStatus = NOT_CONNECTED;
+    vi.mocked(api.getIbkrFlexStatus).mockImplementation(async () => server);
+    vi.mocked(api.saveIbkrFlex).mockImplementation(async () => (server = connected()));
+    vi.mocked(api.testIbkrFlex).mockImplementation(async () => {
+      server = connected({ testing: true });
+      // The check finishes on the server a moment later.
+      setTimeout(() => {
+        server = connected({
           accountIdLast4: '0000',
           lastResult: 'ok',
           lastResultAt: '2026-12-02T07:00:00.000Z',
-        })
-      );
-    vi.mocked(api.saveIbkrFlex).mockResolvedValue(connected());
-    vi.mocked(api.testIbkrFlex).mockResolvedValue(connected({ testing: true }));
+        });
+      }, 100);
+      return server;
+    });
     const { container } = mount();
     await screen.findByLabelText('Flex Token');
     fillForm();
@@ -141,6 +146,58 @@ describe('IBKR Flex connection settings', () => {
       await screen.findByText('Connected. FolioBuddy read your IBKR report.', {}, { timeout: 4000 })
     ).toBeInTheDocument();
     expect(screen.getByText('0000')).toBeInTheDocument();
+  });
+
+  it('does not let a status read from before a check undo it', async () => {
+    vi.mocked(api.getIbkrFlexStatus).mockResolvedValue(connected());
+    mount();
+    await screen.findByRole('button', { name: 'Check Connection' });
+    // A background read starts, then answers late with the state from before the check.
+    let answerLate: ((value: IbkrFlexStatus) => void) | undefined;
+    vi.mocked(api.getIbkrFlexStatus).mockImplementationOnce(
+      () => new Promise((resolve) => (answerLate = resolve))
+    );
+    void client.refetchQueries({ queryKey: ['brokers', 'ibkr-flex'] });
+    await waitFor(() => expect(answerLate).toBeDefined());
+    vi.mocked(api.getIbkrFlexStatus).mockResolvedValue(connected({ testing: true }));
+    vi.mocked(api.testIbkrFlex).mockResolvedValue(connected({ testing: true }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check Connection' }));
+    await waitFor(() => expect(api.testIbkrFlex).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(client.getQueryData(['brokers', 'ibkr-flex'])).toMatchObject({ testing: true })
+    );
+    answerLate?.(connected());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // Polling depends on `testing`, so the stale read must not clear it.
+    expect(client.getQueryData(['brokers', 'ibkr-flex'])).toMatchObject({ testing: true });
+    expect(screen.getByText(/^Checking with IBKR/)).toBeInTheDocument();
+  });
+
+  it('waits for a running check before the token can be replaced', async () => {
+    vi.mocked(api.getIbkrFlexStatus).mockResolvedValue(connected({ testing: true }));
+    mount();
+    const replace = await screen.findByRole('button', { name: 'Replace Token' });
+    expect(replace).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(replace);
+    expect(screen.queryByLabelText('Flex Token')).not.toBeInTheDocument();
+  });
+
+  it('does not save a new token while an earlier check still runs', async () => {
+    // Disconnected during a check: the form shows, but the server still runs that check,
+    // and it would not check a token saved now.
+    vi.mocked(api.getIbkrFlexStatus).mockResolvedValue({ ...NOT_CONNECTED, testing: true });
+    mount();
+    await screen.findByLabelText('Flex Token');
+    expect(screen.getByText(/A connection check is still running/)).toBeInTheDocument();
+    fillForm();
+    fireEvent.click(screen.getByRole('button', { name: 'Save and Check' }));
+    expect(screen.getByRole('button', { name: 'Save and Check' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+    expect(api.saveIbkrFlex).not.toHaveBeenCalled();
   });
 
   it('keeps the values and shows the server reason when saving fails', async () => {
@@ -205,8 +262,11 @@ describe('IBKR Flex connection settings', () => {
   });
 
   it('disconnects after confirmation and returns to the form', async () => {
-    vi.mocked(api.getIbkrFlexStatus).mockResolvedValue(connected());
-    vi.mocked(api.disconnectIbkrFlex).mockResolvedValue(undefined);
+    let server = connected();
+    vi.mocked(api.getIbkrFlexStatus).mockImplementation(async () => server);
+    vi.mocked(api.disconnectIbkrFlex).mockImplementation(async () => {
+      server = NOT_CONNECTED;
+    });
     mount();
     fireEvent.click(await screen.findByRole('button', { name: 'Disconnect' }));
     expect(screen.getByText(/^Disconnect IBKR Flex\?/)).toBeInTheDocument();
