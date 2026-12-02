@@ -53,6 +53,7 @@ review resolution, and deployment verification still apply. Honor explicit relea
 | `SENTRY_DSN`            | (optional)                                     |                                                                                                                                                                                                            |
 | `TWITTERAPI_IO_KEY`     | GitHub secret → Coolify (optional)             | twitterapi.io key for X posts in News (about $3/month at 15-minute polling). Without it (or `X_NEWS_SOURCES`) the collector stays off and `/news` is unchanged. Synced by `sync-backend-env.yml`.          |
 | `X_NEWS_SOURCES`        | GitHub secret → Coolify (optional)             | The private X roster, `handle:allowed_use,…`, built from the validatex CSV. Never commit it — this repo is public. Synced by `sync-backend-env.yml`.                                                       |
+| `BROKER_TOKEN_KEY`      | GitHub secret → Coolify (optional)             | Encrypts saved broker tokens (AES-256-GCM): 32 random bytes, base64. Missing or malformed: broker connections stay off, and the server still starts. Synced by `sync-backend-env.yml`.                     |
 | `NODE_ENV`              | `production`                                   | Required — gates the scheduler jobs (price/snapshot crons).                                                                                                                                                |
 | `PORT`                  | `4001`                                         |                                                                                                                                                                                                            |
 
@@ -110,6 +111,13 @@ The optional X-news pair syncs the same way (unset secrets are skipped). Re-run 
 ```bash
 gh secret set TWITTERAPI_IO_KEY           # interactive paste — never in shell history
 npm run -s news:x-sources --workspace=@foliobuddy/backend -- /absolute/path/to/verified-ai-roster.csv | gh secret set X_NEWS_SOURCES
+gh workflow run sync-backend-env.yml
+```
+
+The broker token key syncs the same way. Create it straight into the secret, so it never appears in a terminal or a transcript. Replacing it makes every saved broker token unreadable until the rows are re-encrypted or users save their tokens again (see `services/brokers/credentialCrypto.ts`):
+
+```bash
+openssl rand -base64 32 | gh secret set BROKER_TOKEN_KEY
 gh workflow run sync-backend-env.yml
 ```
 

@@ -189,6 +189,10 @@ Global catalog rows are shared (`src/lib/authorization.ts`): `PUT`/`DELETE /asse
 
 Tickers repeat across classes (USDE, BTC): reuse catalog rows by identity, then same-group symbol (`sameClassSymbolWhere`/`Key`, `lib/domain.ts`); add no `{ symbol }`-only lookups. Imports create rows via `importPriceFeed()` (no provider id = never priced); unpriced symbol matches adopt an identity only via `canAdoptIdentity()`; bare ticker = Yahoo id only if USD (`impliedYahooTicker`). Fix old rows: `scripts/repair-unpriced-equities.ts` (dry run first). UI keys by asset id, never ticker.
 
+### Broker Credentials
+
+`BrokerCredential` holds one read-only broker token per user and connector: AES-256-GCM, random IV, `userId`+connector as associated data, key `BROKER_TOKEN_KEY` (missing/malformed → feature off, server still starts). Only `services/brokers/credentialStore.ts` names the table; decrypt only in the connector call; never return or log a token (test-enforced). [Details](docs/plans/2026-12-01-read-only-broker-connectors.md#phase-2-step-2-what-was-built-and-decided).
+
 ### WebSocket CORS
 
 Socket.io origin validation uses exact matching (`origin === allowed`), same as Express CORS. Never prefix-match trusted origins.
