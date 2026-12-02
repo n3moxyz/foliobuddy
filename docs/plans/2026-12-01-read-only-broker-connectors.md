@@ -278,6 +278,14 @@ Decision A is decided: the Flex token lives on the server. The owner approved th
 
 **Other doors.** `brokerCredentials.test.ts` checks that the agent API, its middleware and the frontend demo never name broker credentials, and that the router is mounted only behind `ensureUser`. The sandbox sets `BROKER_TOKEN_KEY` to empty, so connections stay off there even with a developer key in `.env`.
 
+**Security review (2026-12-02).** An independent review found one blocking issue. Sentry's Node SDK copies each incoming request body (up to 10 KB) onto error and transaction events by default. So a save that failed after its body was read could have sent the token to Sentry. `lib/sentry.ts` now tells the HTTP integration to keep no body for any `/api/v1/brokers` path. `sentryRequestBody.test.ts` runs the real SDK with a transport that keeps each event in the test. An ordinary route keeps its body there, and the broker route does not. With the fix removed, that test fails with the token in `request.data`. The review also led to two small changes. Broker responses send `Cache-Control: no-store`. A test checks that the broker error handler comes before the shared one in `index.ts`.
+
+**Follow-ups from the review.**
+
+- Disconnect needs a usable key, because the feature-off path touches no table. If the key is lost, users cannot delete their row until it is restored. Deleting the user still removes it.
+- The test fetch has no per-user cooldown. The queue runs first in, first out and holds one fetch per user, so one user cannot starve the others. Many accounts could still fill the 20 places.
+- Other routes still send their request bodies to Sentry, for example position amounts. `maxIncomingRequestBodySize: 'none'` would stop that for every route. It changes what every Sentry error shows, so it needs the owner's decision.
+
 **Not built (proposals).**
 
 - Settings UI. A minimal form is cheap: token, query ID and expiry fields, a **Test connection** button that polls status while `testing` is true, and **Disconnect**. Proposed in the PR, not built.
