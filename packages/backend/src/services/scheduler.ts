@@ -8,6 +8,8 @@ import { upsertUsdRates } from './fxRateService.js';
 import { configureKnownUnitTrusts } from './unitTrustNavService.js';
 import { pruneXPosts, xPostCollector } from './news/xCollector.js';
 import { getXNewsSources, isXCollectionConfigured } from './news/xSources.js';
+import { queueDailyFlexComparisons } from './brokers/flexComparison.js';
+import { brokerKeyring } from './brokers/credentialCrypto.js';
 import type { ProviderName } from './providers/types.js';
 import {
   getLocalParts,
@@ -291,6 +293,37 @@ export function startXPostJobs(): void {
   // or overlapping deploy containers must not each get a free extra pass. The
   // next quarter-hour tick catches up (each batch resumes from its newest post).
   cron.schedule('7,22,37,52 * * * *', () => runXPostCollection());
+}
+
+/**
+ * IBKR Flex vs Codex comparison (Phase 2 step 3), daily at 12:00 UTC (20:00 SGT). By then
+ * IBKR has usually built the previous US day's report, and the Mac's 06:00 SGT Codex sync
+ * is 6 or 7 hours before its close. Off when broker connections are off.
+ */
+export const FLEX_COMPARISON_CRON = '0 12 * * *';
+
+export function startFlexComparisonJob(): void {
+  if (!brokerKeyring()) {
+    logger.info('IBKR Flex comparison job off (BROKER_TOKEN_KEY not set)');
+    return;
+  }
+  cron.schedule(
+    FLEX_COMPARISON_CRON,
+    async () => {
+      try {
+        logger.info('[Flex Comparison] Queued checks', {
+          count: await queueDailyFlexComparisons(),
+        });
+      } catch (error) {
+        // The class name only, like every broker log line.
+        logger.error('[Flex Comparison] Error', {
+          name: error instanceof Error ? error.name : typeof error,
+        });
+      }
+      // Explicit, so a TZ setting on the server cannot move the job away from the report.
+    },
+    { timezone: 'UTC' }
+  );
 }
 
 /**

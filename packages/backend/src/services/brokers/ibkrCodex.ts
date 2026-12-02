@@ -4,9 +4,10 @@ import { parseBrokerSnapshot, type BrokerSnapshot } from './snapshot.js';
 /**
  * Maps a capture from the Codex IBKR connector (two live reads) to a broker snapshot.
  * Validates the capture first, so every completeness and cash-tally check still runs.
+ * `now` sets the freshness check. A stored capture passes the time it was read.
  */
-export function ibkrCaptureSnapshot(raw: unknown): BrokerSnapshot {
-  const { capture, cash } = validateIbkrCapture(raw);
+export function ibkrCaptureSnapshot(raw: unknown, now = Date.now()): BrokerSnapshot {
+  const { capture, cash } = validateIbkrCapture(raw, now);
   return parseBrokerSnapshot({
     version: 1,
     source: 'ibkr-codex',

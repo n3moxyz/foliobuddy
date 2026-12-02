@@ -6,11 +6,15 @@ import { AppError } from '../middleware/errorHandler.js';
 import { brokerKeyring, type BrokerKeyring } from '../services/brokers/credentialCrypto.js';
 import {
   deleteIbkrFlexCredential,
-  fetchStoredIbkrFlexSnapshot,
   ibkrFlexCredentialStatus,
   saveIbkrFlexCredential,
   IBKR_FLEX,
 } from '../services/brokers/credentialStore.js';
+import {
+  checkIbkrFlex,
+  deleteFlexComparisons,
+  listFlexComparisons,
+} from '../services/brokers/flexComparison.js';
 import { flexJobQueue } from '../services/brokers/flexJobQueue.js';
 import { ibkrFlexCredentialSchema } from '../services/brokers/ibkrFlex.js';
 
@@ -146,11 +150,16 @@ router.delete(
   handle(async (req, res) => {
     requireKeyring();
     await deleteIbkrFlexCredential(req.userId!);
+    // A new connection may read another account, so its check starts from nothing.
+    await deleteFlexComparisons(req.userId!);
     res.status(204).end();
   })
 );
 
-/** Queues one Flex fetch that checks the saved token and binds its account. Answers 202. */
+/**
+ * Queues one Flex fetch that checks the saved token and binds its account. A successful
+ * fetch is also compared with the closest Codex sync (Phase 2 step 3). Answers 202.
+ */
 router.post(
   '/ibkr-flex/test',
   handle(async (req, res) => {
@@ -158,11 +167,18 @@ router.post(
     const userId = req.userId!;
     const status = await ibkrFlexCredentialStatus(userId);
     if (!status) throw new AppError(MESSAGES.notSaved, 404);
-    const outcome = flexJobQueue.enqueue(userId, async () => {
-      await fetchStoredIbkrFlexSnapshot(userId, keyring);
-    });
+    const outcome = flexJobQueue.enqueue(userId, () => checkIbkrFlex(userId, keyring));
     if (outcome === 'full') throw new AppError(MESSAGES.busy, 503);
     res.status(202).json({ available: true, connected: true, ...status, testing: true });
+  })
+);
+
+/** The user's Flex vs Codex comparisons, newest report first. Empty when connections are off. */
+router.get(
+  '/ibkr-flex/comparisons',
+  handle(async (req, res) => {
+    if (!brokerKeyring()) return res.json({ comparisons: [] });
+    res.json({ comparisons: await listFlexComparisons(req.userId!) });
   })
 );
 

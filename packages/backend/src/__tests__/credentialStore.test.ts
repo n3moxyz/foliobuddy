@@ -62,7 +62,12 @@ describe('fetchStoredIbkrFlexSnapshot', () => {
     const flex = connector(() => snapshot('0000'));
     const outcome = await store.fetchStoredIbkrFlexSnapshot(ALICE, keyring, flex);
     expect(flex.fetchSnapshot).toHaveBeenCalledWith({ token: TOKEN, queryId: '1234567' });
-    expect(outcome).toEqual({ result: 'ok', snapshot: snapshot('0000') });
+    // `connectedAt` names this connection, so a later write can check it still exists.
+    expect(outcome).toEqual({
+      result: 'ok',
+      snapshot: snapshot('0000'),
+      connectedAt: table.current!.row(ALICE)!.createdAt,
+    });
     expect(table.current!.row(ALICE)).toMatchObject({ lastResult: 'ok', accountIdLast4: '0000' });
   });
 

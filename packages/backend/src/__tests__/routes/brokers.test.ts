@@ -11,6 +11,9 @@ const table = vi.hoisted(() => ({
 const mocks = vi.hoisted(() => ({
   fetchSnapshot: vi.fn(),
   captureException: vi.fn(),
+  syncRuns: vi.fn(),
+  comparisons: vi.fn(),
+  deleteComparisons: vi.fn(),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -19,6 +22,8 @@ vi.mock('../../lib/prisma.js', () => ({
     get brokerCredential() {
       return table.current!.delegate;
     },
+    ibkrSyncRun: { findMany: mocks.syncRuns },
+    brokerComparison: { findMany: mocks.comparisons, deleteMany: mocks.deleteComparisons },
   },
 }));
 vi.mock('../../lib/logger.js', () => ({ logger: mocks.logger }));
@@ -95,6 +100,9 @@ beforeEach(() => {
   table.current = brokerCredentialTable();
   process.env.BROKER_TOKEN_KEY = randomBytes(32).toString('base64');
   mocks.fetchSnapshot.mockResolvedValue(snapshot());
+  mocks.syncRuns.mockResolvedValue([]);
+  mocks.comparisons.mockResolvedValue([]);
+  mocks.deleteComparisons.mockResolvedValue({ count: 0 });
   seen.length = 0;
 });
 afterEach(async () => {
@@ -200,10 +208,13 @@ describe('status and disconnect', () => {
       });
   });
 
-  it('deletes the row on disconnect', async () => {
+  it('deletes the row and its comparisons on disconnect', async () => {
     await save();
     await request(app).delete(PATH).expect(204);
     expect(table.current!.row(ALICE)).toBeUndefined();
+    expect(mocks.deleteComparisons).toHaveBeenCalledWith({
+      where: { userId: ALICE, connector: 'ibkr-flex' },
+    });
     expect(record(await request(app).get(PATH)).body.connected).toBe(false);
   });
 });
@@ -242,6 +253,24 @@ describe('test connection', () => {
     });
   });
 
+  it('looks for a Codex sync to compare with after a successful check only', async () => {
+    await save();
+    mocks.fetchSnapshot.mockRejectedValueOnce(new IbkrFlexError('token-expired', 'expired', 409));
+    await request(app).post(`${PATH}/test`).expect(202);
+    await flexJobQueue.idle();
+    expect(mocks.syncRuns).not.toHaveBeenCalled();
+    await request(app).post(`${PATH}/test`).expect(202);
+    await flexJobQueue.idle();
+    expect(mocks.syncRuns).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ userId: ALICE, kind: 'sync' }) })
+    );
+    // No sync close enough: nothing is stored, and nothing fails.
+    expect(mocks.logger.info).toHaveBeenCalledWith('IBKR Flex comparison', {
+      result: 'no-recent-sync',
+    });
+    expect(mocks.logger.error).not.toHaveBeenCalled();
+  });
+
   it('refuses a report from another account once one is stored', async () => {
     await save();
     await request(app).post(`${PATH}/test`).expect(202);
@@ -278,6 +307,45 @@ describe('test connection', () => {
     finish();
     await flexJobQueue.idle();
     expect(mocks.fetchSnapshot).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('comparisons', () => {
+  it("lists only the signed-in user's comparisons, uncached", async () => {
+    const stored = {
+      id: 'cmp-1',
+      flexAsOf: new Date('2026-12-02T04:59:59.000Z'),
+      codexAsOf: new Date('2026-12-01T22:00:00.000Z'),
+      result: 'match',
+      details: { version: 1, result: 'match' },
+      createdAt: new Date('2026-12-02T12:01:00.000Z'),
+    };
+    mocks.comparisons.mockResolvedValue([stored]);
+    const response = record(await request(app).get(`${PATH}/comparisons`).set(as(BOB)).expect(200));
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.body).toEqual({
+      comparisons: [
+        {
+          id: 'cmp-1',
+          flexAsOf: '2026-12-02T04:59:59.000Z',
+          codexAsOf: '2026-12-01T22:00:00.000Z',
+          result: 'match',
+          details: { version: 1, result: 'match' },
+          createdAt: '2026-12-02T12:01:00.000Z',
+        },
+      ],
+    });
+    expect(mocks.comparisons).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { userId: BOB, connector: 'ibkr-flex' } })
+    );
+  });
+
+  it('answers an empty list when broker connections are off', async () => {
+    delete process.env.BROKER_TOKEN_KEY;
+    expect(record(await request(app).get(`${PATH}/comparisons`).expect(200)).body).toEqual({
+      comparisons: [],
+    });
+    expect(mocks.comparisons).not.toHaveBeenCalled();
   });
 });
 

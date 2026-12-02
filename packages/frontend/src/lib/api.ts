@@ -29,6 +29,7 @@ import type {
   IbkrSyncRequest,
   IbkrDeviceEnrollment,
   IbkrFlexStatus,
+  FlexComparison,
   PaginatedResponse,
   ParsedStatementResponse,
   NewsEnrichmentResponse,
@@ -214,6 +215,8 @@ export const api = {
     }),
   testIbkrFlex: () => request<IbkrFlexStatus>('/brokers/ibkr-flex/test', { method: 'POST' }),
   disconnectIbkrFlex: () => request<void>('/brokers/ibkr-flex', { method: 'DELETE' }),
+  getIbkrFlexComparisons: () =>
+    request<{ comparisons: FlexComparison[] }>('/brokers/ibkr-flex/comparisons'),
   restoreIbkr: (runId: string, action: 'preview' | 'apply') =>
     request<{
       applied: boolean;
