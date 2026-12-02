@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.72.0
+
+- Connect a read-only IBKR Flex token in Settings. FolioBuddy checks that the token can read your IBKR account, links that account and shows when the token expires. It does not change your portfolio from IBKR Flex yet.
+
 ## v1.71.1
 
 - Keep Portfolio Value chart labels off the chart line. A label that would cross the line moves beside its marker or to the other side.

@@ -1,5 +1,13 @@
 # FOR[ET].md - FolioBuddy
 
+## A Settings form for the IBKR Flex token (2 December 2026)
+
+The Flex credential routes shipped without a screen, so the only way to save a token was a script in the browser console. Settings now has an **IBKR Flex Connection** section: paste the token, query ID and expiry, then FolioBuddy saves it and runs one check. It does not change the portfolio yet.
+
+The lesson came from checking the browser's memory, not the screen. After a save, the form was gone and the page held no token. But TanStack Query keeps each mutation, with the exact variables you passed it, in its cache for 5 minutes after the last component lets go of it. So the token sat in memory long after the form unmounted. `reset()` alone does not remove it. `gcTime: 0` on that one mutation does, and a test now fails if the token is still cached. Any form that sends a secret through `useMutation` needs the same treatment.
+
+A smaller one: the "Checking…" poll stopped while the browser pane was hidden. That is TanStack's default (`refetchIntervalInBackground: false`). Its interval keeps running and fetches again once the tab is visible, so a check cannot get stuck. Read the library source before calling something a bug.
+
 ## Tiger reads become broker snapshots (2 December 2026)
 
 Phase 3 of the read-only broker plan starts with a Tiger connector. It takes a read-only OAuth2 access token, reads the account through Tiger's gateway and returns the shared `BrokerSnapshot`. Like the Flex connector, it is not wired to a route or schedule yet. The decisions live in the Phase 3 section of `docs/plans/2026-12-01-read-only-broker-connectors.md`.

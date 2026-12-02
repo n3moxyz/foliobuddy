@@ -1,6 +1,6 @@
 # Read-only broker connectors (IBKR Flex, Tiger OAuth2)
 
-Status: in progress. Phase 1 and Phase 2 steps 1 and 2 are built. Decisions A and B are decided.
+Status: in progress. Phase 1, Phase 2 steps 1 and 2 (with the Settings form) and Phase 3 step 1 are built. Decisions A and B are decided.
 
 ## The rule
 
@@ -288,8 +288,24 @@ Decision A is decided: the Flex token lives on the server. The owner approved th
 
 **Not built (proposals).**
 
-- Settings UI. A minimal form is cheap: token, query ID and expiry fields, a **Test connection** button that polls status while `testing` is true, and **Disconnect**. Proposed in the PR, not built.
 - `npm run db:sync` copies the whole production database, so it also copies credential ciphertext to the developer's machine. The rows stay unreadable there (no production key), but excluding the table's data from that dump would be cleaner. It changes the private database access path, so it needs its own approval.
+
+#### Phase 2 step 2b: Settings form (built 2026-12-02)
+
+Settings → **IBKR Flex Connection** (`components/settings/IbkrFlexSettings.tsx`, `IbkrFlexForm.tsx`, pure helpers in `lib/ibkrFlex.ts`). It uses the step 2 routes and nothing else.
+
+- Not connected: token, query ID and expiry fields, checked against the server's shapes before sending. **Save and Check** saves, then queues one check. A "How to get a token" guide lists the IBKR query settings the connector needs.
+- Connected: token and account (last 4 only), expiry, and the last check. Expiry turns amber 14 days ahead and red once past. **Check Connection**, **Replace Token** and **Disconnect** (with a confirmation).
+- While a check runs, the status polls every 2 s. TanStack pauses the poll in a hidden tab and resumes when the tab is visible.
+- Saving or replacing a token waits while a check runs. The queue holds one check per user and answers 202 for a duplicate, and the running check's result is dropped for the old token, so a token saved then would stay unchecked (Codex review).
+- Each change (save, check, disconnect) cancels status reads in flight, stores its own answer and reads the server again. A read that started earlier could otherwise land later, clear `testing` and stop polling (Codex review).
+- Each server result code has its own next step. An unknown code reads as a generic failure.
+- Token handling in the browser: the token lives only in the form's state, which unmounts after a save. The input is `type="password"`, skipped by password managers (`autocomplete="off"`, `data-1p-ignore`, `data-lpignore`) and masked in Sentry session replays (`data-sentry-mask`, besides the SDK's mask-all default). The save mutation uses `gcTime: 0` and is reset after it settles, because TanStack keeps mutation variables in its cache for 5 minutes by default. A test fails if the token stays in that cache.
+- The dev demo still mocks no broker route (`brokerCredentials.test.ts`). In the demo, the section shows the load error from the local API.
+
+Open:
+
+- `unsupported` covers both a wrong query shape and a refused holding (a non-stock or a short). The form cannot say which. Storing a finer result code would let Settings name the exact query setting.
 
 ### Phase 3: Tiger connector
 

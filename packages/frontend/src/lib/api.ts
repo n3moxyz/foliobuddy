@@ -28,6 +28,7 @@ import type {
   IbkrSyncDevice,
   IbkrSyncRequest,
   IbkrDeviceEnrollment,
+  IbkrFlexStatus,
   PaginatedResponse,
   ParsedStatementResponse,
   NewsEnrichmentResponse,
@@ -204,6 +205,15 @@ export const api = {
     request<IbkrSyncDevice>('/ibkr/devices', { method: 'POST', body: JSON.stringify(payload) }),
   revokeIbkrDevice: (deviceId: string) =>
     request<void>(`/ibkr/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' }),
+  // Read-only IBKR Flex connection. The token is write-only: no response returns it.
+  getIbkrFlexStatus: () => request<IbkrFlexStatus>('/brokers/ibkr-flex'),
+  saveIbkrFlex: (payload: { token: string; queryId: string; expiresOn: string }) =>
+    request<IbkrFlexStatus>('/brokers/ibkr-flex', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testIbkrFlex: () => request<IbkrFlexStatus>('/brokers/ibkr-flex/test', { method: 'POST' }),
+  disconnectIbkrFlex: () => request<void>('/brokers/ibkr-flex', { method: 'DELETE' }),
   restoreIbkr: (runId: string, action: 'preview' | 'apply') =>
     request<{
       applied: boolean;
