@@ -28,6 +28,7 @@ import { useCancelPositionHistory, usePositionHistory } from '@/hooks/usePortfol
 import { PositionForm } from './PositionForm';
 import { IbkrCashPanel } from './IbkrCashPanel';
 import { IbkrSyncButton } from './IbkrSyncButton';
+import { PositionCostChanges } from './PositionCostChanges';
 import { isOwnedIbkrPosition } from './ibkrOwnership';
 import { isIbkrCashPosition } from './ibkrCash';
 import { PositionRow } from './PositionRow';
@@ -1615,6 +1616,7 @@ export function PositionTable({
                   isLoading: isHistoryLoading,
                   isError: isHistoryError,
                 })}
+              {!viewPosition.ibkrCash && <PositionCostChanges positionId={viewPosition.id} />}
 
               <div className="border-t pt-4 text-xs text-muted-foreground">
                 <p>Created: {formatDateTime(viewPosition.createdAt)}</p>

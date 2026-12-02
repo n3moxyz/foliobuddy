@@ -3109,6 +3109,10 @@ export async function handleDemoApi(url: URL, method: string, init?: RequestInit
     const id = path.split('/')[3];
     return json(demoPositionHistory.filter((entry) => entry.positionId === id));
   }
+  // The demo IBKR sync never takes a statement cost, so no demo cost changes.
+  if (path.startsWith('/api/positions/') && path.endsWith('/cost-changes') && method === 'GET') {
+    return json([]);
+  }
   if (path.startsWith('/api/positions/') && method === 'PUT') {
     const id = path.split('/')[3];
     const body = JSON.parse((init?.body as string | undefined) ?? '{}') as UpdatePositionData;

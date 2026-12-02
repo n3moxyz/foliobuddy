@@ -27,6 +27,15 @@ export function usePositionHistory(positionId: string | null | undefined) {
   });
 }
 
+export function usePositionCostChanges(positionId: string | null | undefined) {
+  return useQuery({
+    queryKey: ['positions', positionId, 'cost-changes'],
+    queryFn: () => api.getPositionCostChanges(positionId!),
+    enabled: !!positionId,
+    ...portfolioFocusRefreshOptions,
+  });
+}
+
 export function usePortfolioSummary() {
   return useQuery({
     queryKey: ['portfolio', 'summary'],

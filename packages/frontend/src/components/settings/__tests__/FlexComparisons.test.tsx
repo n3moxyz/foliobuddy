@@ -131,6 +131,25 @@ describe('Flex vs Codex comparisons', () => {
     expect(screen.getAllByText('Unexplained')).toHaveLength(4);
   });
 
+  it('marks a cost difference as the statement cost FolioBuddy uses', async () => {
+    const statementCost: FlexComparison = {
+      ...MATCH,
+      result: 'explained',
+      details: {
+        ...MATCH.details,
+        counts: { holdings: 1, cash: 0, executions: 0, unexplained: 0 },
+        holdings: [{ ...DIFFERS.details.holdings[1], explained: true }],
+      },
+    };
+    vi.mocked(api.getIbkrFlexComparisons).mockResolvedValue({ comparisons: [statementCost] });
+    mount();
+    fireEvent.click(await screen.findByText(/^Explained/));
+    const table = screen.getByRole('table');
+    expect(table).toHaveTextContent('9999.T average cost');
+    expect(table).toHaveTextContent('Statement cost used');
+    expect(table).not.toHaveTextContent('Unexplained');
+  });
+
   it('masks quantities and cash while values are hidden', async () => {
     usePrivacyStore.setState({ valuesHidden: true });
     mount();

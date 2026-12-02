@@ -402,6 +402,8 @@ export async function syncIbkrDirect(id: string) {
       version: number;
       jobId: string;
       capture: { second: { capturedAt: string } };
+      /** The helper verifies saved IBKR statement costs. Older helpers leave this out. */
+      statementCosts?: boolean;
     };
     let preview!: IbkrReconciliationResult;
     let previous: ReturnType<typeof ibkrRetryBaseline> | undefined;
@@ -438,6 +440,7 @@ export async function syncIbkrDirect(id: string) {
           kind: 'sync',
           cashPositionId: id,
           input: capture.capture,
+          ...(capture.statementCosts === true && { statementCosts: true }),
         });
         assertAuthSession(session);
         if (previous) await requireUnchangedApp();
@@ -486,6 +489,7 @@ export async function syncIbkrDirect(id: string) {
         cashPositionId: id,
         input: capture.capture,
         expectedState: preview.state,
+        ...(capture.statementCosts === true && { statementCosts: true }),
       },
       () => {
         appMayHaveChanged = true;

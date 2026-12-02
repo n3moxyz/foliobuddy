@@ -89,6 +89,19 @@ export interface FlexExecutionDifference {
   date: string;
 }
 
+/** A note for each change an IBKR sync or restore made to a holding's native average cost. */
+export interface PositionCostChange {
+  id: string;
+  currency: string;
+  previousAvgCostNative: number | null;
+  avgCostNative: number | null;
+  /** `statement`: IBKR's statement cost. `live`: IBKR's live average. `restore`: a sync undone. */
+  source: 'statement' | 'live' | 'restore';
+  /** The statement's close, for `statement`. */
+  statementAsOf: string | null;
+  createdAt: string;
+}
+
 export interface FlexComparison {
   id: string;
   /** The Flex report's close: 23:59:59 US/Eastern on the report date. */
