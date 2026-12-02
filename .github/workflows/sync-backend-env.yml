@@ -9,6 +9,8 @@ name: Sync Backend Env to Coolify
 #   gh workflow run sync-backend-env.yml
 # Optional X posts in News: TWITTERAPI_IO_KEY and X_NEWS_SOURCES (the private
 # roster — never committed; see DEPLOYMENT.md "Backend secrets sync").
+# Broker connections: BROKER_TOKEN_KEY (32 random bytes, base64), created with
+#   openssl rand -base64 32 | gh secret set BROKER_TOKEN_KEY
 on:
   workflow_dispatch:
 
@@ -67,6 +69,7 @@ jobs:
           CLERK_PUBLISHABLE_KEY: ${{ secrets.CLERK_PUBLISHABLE_KEY }}
           TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
           X_NEWS_SOURCES: ${{ secrets.X_NEWS_SOURCES }}
+          BROKER_TOKEN_KEY: ${{ secrets.BROKER_TOKEN_KEY }}
         run: |
           base="${{ secrets.COOLIFY_PRIVATE_URL }}/api/v1/applications/${{ secrets.COOLIFY_APP_UUID }}/envs"
           auth="Authorization: Bearer ${{ secrets.COOLIFY_API_TOKEN }}"
@@ -102,6 +105,7 @@ jobs:
           upsert CLERK_PUBLISHABLE_KEY "$CLERK_PUBLISHABLE_KEY"
           upsert TWITTERAPI_IO_KEY "$TWITTERAPI_IO_KEY"
           upsert X_NEWS_SOURCES "$X_NEWS_SOURCES"
+          upsert BROKER_TOKEN_KEY "$BROKER_TOKEN_KEY"
 
       - name: Trigger Coolify Deploy
         id: deploy

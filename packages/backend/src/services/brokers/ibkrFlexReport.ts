@@ -373,5 +373,7 @@ export function ibkrFlexReportSnapshot(
     cash: flexCash(sections.CashReport, toDate, base, rates),
     executions: flexExecutions(sections.Trades, asOf),
     executionsFrom: new Date(executionsFrom).toISOString(),
+    // Only the last 4 characters leave this function. The credential store binds to them.
+    accountRef: accountId.slice(-4),
   } satisfies BrokerSnapshot);
 }

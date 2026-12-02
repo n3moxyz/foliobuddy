@@ -1,6 +1,6 @@
 # Read-only broker connectors (IBKR Flex, Tiger OAuth2)
 
-Status: in progress. Phase 1 and Phase 2 step 1 are built. Decision B is decided. Decision A has a recommendation and waits for the owner to confirm it.
+Status: in progress. Phase 1 and Phase 2 steps 1 and 2 are built. Decisions A and B are decided.
 
 ## The rule
 
@@ -36,7 +36,9 @@ Prices change less than you might expect: the scheduler already reprices equitie
 
 ## Owner decisions
 
-**Decision A: where the Flex token lives. Recommended: the server. Owner to confirm.**
+**Decision A: where the Flex token lives. Decided: the server (owner, 2026-12-02).**
+
+The owner confirmed the server option, the `BrokerCredential` table and the `BROKER_TOKEN_KEY` secret on 2026-12-02. Phase 2 step 2 built them. The options as weighed:
 
 - _Server:_ the backend polls Flex on a schedule. No Mac dependency. Needs a new secret, `BROKER_TOKEN_KEY`, for AES-256-GCM encryption at rest. The IP allowlist is optional and off by default (see the IP lock decision under Multi-user credential security).
 - _Mac worker:_ keeps today's property that no broker credential is on the server. Keeps the Merlin dependency.
@@ -165,7 +167,7 @@ Spike scripts: `scripts/broker-spikes/ibkr-flex-inspect.mjs` and `scripts/broker
 ### Phase 2: IBKR Flex connector
 
 1. ✅ **Done 2026-12-02.** `brokers/ibkrFlex.ts`: `SendRequest` → poll `GetStatement` → parse XML → `BrokerSnapshot`. Respect IBKR's Flex rate limits. Fail closed on unknown sections or non-stock positions (send them to review, as today). → `ibkrFlex.test.ts`, `ibkrFlexReport.test.ts` and `flexXml.test.ts`. The fixtures are synthetic (`__tests__/helpers/ibkrFlex.ts`). They copy the Phase 0 report's structure (element and attribute names, levels, formats), never its values. Details below.
-2. Credential storage (if Decision A = server): new `BrokerCredential` table (userId, connector, encrypted token, query id, expiry, last 4 characters). Owner-only routes. Never return or log the token. Scrub it from Sentry. → verify: an ownership test and a "token never in a response" test.
+2. ✅ **Done 2026-12-02.** Credential storage: a `BrokerCredential` table (one row per user and connector), AES-256-GCM encryption, and owner-only routes to save, read status, test and disconnect. → `credentialCrypto.test.ts`, `credentialStore.test.ts`, `routes/brokers.test.ts`, `flexJobQueue.test.ts`, `brokerCredentials.test.ts`, and `scripts/verify-broker-credentials.ts` against real Postgres in CI. Details below.
 3. Verification: preview Flex snapshots without applying them, and diff each one against the latest Codex run. → verify: at least 3 daily diffs show no unexplained difference.
 4. Switch over: Flex applies through the same review, checkpoint and verify steps. The daily schedule and **Sync IBKR** (desktop and phone) use Flex. → verify: one scheduled run and one on-demand run reach "Synced and verified".
 
@@ -216,10 +218,78 @@ Files under `packages/backend/src/services/brokers/`:
 
 **Open for later steps.**
 
+- ✅ Step 2 stores the account's last 4 characters and refuses a report from another account.
 - No securities tally yet. The Codex path checks holdings × rate against the account summary. The current query has no NAV section. Add "Net Asset Value (NAV) in Base" and a tally once a real report confirms its field names.
 - The report must name one account (the `accountId` on `FlexStatement` and `AccountInformation` must agree), but the snapshot carries no account id. Step 2 should store the Flex `accountId` (last 4 characters) and refuse a report from another account.
 - For a non-USD base account, `baseToUsd` comes from one `ConversionRate` row. The cash tally checks that rate only when the account holds USD cash. The Codex path has the same gap. A cross-check against FolioBuddy's own FX rates could close it.
-- The rate limiter is per process. Step 2's scheduler should run one Flex fetch at a time, which also caps memory (a 20 MB report can need a few hundred MB while parsed). The **Sync IBKR** route needs its own per-user limit.
+- The rate limiter is per process. Step 2's scheduler should run one Flex fetch at a time, which also caps memory (a 20 MB report can need a few hundred MB while parsed). The **Sync IBKR** route needs its own per-user limit. Step 2 added that queue (`flexJobQueue`). Steps 3 and 4 reuse it.
+
+#### Phase 2 step 2: what was built and decided
+
+Decision A is decided: the Flex token lives on the server. The owner approved the table and the secret on 2026-12-02.
+
+**Table.** `BrokerCredential`, primary key `(userId, connector)`, cascade on user delete. Migration `20261202120000_broker_credentials` adds this one table. No existing table or column changes. Prisma also needs the back-relation field `User.brokerCredentials`, which changes no SQL.
+
+| Column           | Holds                                                                            |
+| ---------------- | -------------------------------------------------------------------------------- |
+| `connector`      | `ibkr-flex` (Tiger OAuth2 later)                                                 |
+| `ciphertext`     | `BYTEA`: the encrypted token followed by the 16-byte GCM tag                     |
+| `iv`             | `BYTEA`: 12 random bytes, new on every save                                      |
+| `keyVersion`     | which key encrypted the row (now `1`)                                            |
+| `queryId`        | the Flex query ID. Not secret, and useless without the token. Nullable for Tiger |
+| `expiresAt`      | the expiry date the user reads in IBKR                                           |
+| `tokenLast4`     | shown in Settings                                                                |
+| `accountIdLast4` | set by the first successful fetch                                                |
+| `lastResult`     | `ok` or a fixed failure code, never broker text                                  |
+| `lastResultAt`   | when that result was recorded                                                    |
+
+**Encryption** (`services/brokers/credentialCrypto.ts`).
+
+- AES-256-GCM with a random 12-byte IV per value.
+- Associated data: `["foliobuddy/broker-credential", keyVersion, userId, connector]` as JSON. A ciphertext copied to another user's row or another connector fails to decrypt. So does a row labelled with another key version.
+- Key: `BROKER_TOKEN_KEY`, 32 random bytes in canonical base64. Zod checks it at boot. A missing, short, long, hex, base64url, non-canonical or repeated-byte key turns broker connections off with a warning. The server always starts. The status route then answers `available: false`, the other routes answer 503, and no route touches the table.
+- Rotation: the version is a constant (`1`) for now, so no second setting exists. To rotate, add the new key as version 2, re-encrypt each row (open with the old key, seal with the new one), then remove the old key. Until a row is re-encrypted it fails closed, and its owner saves the token again.
+- The secret was created with `openssl rand -base64 32 | gh secret set BROKER_TOKEN_KEY`, so it never appeared in a terminal or transcript. `sync-backend-env.yml` copies it to Coolify.
+
+**Store** (`services/brokers/credentialStore.ts`). It is the only module that names the table, and the only caller of `openBrokerSecret`. `brokerCredentials.test.ts` enforces both by scanning the source.
+
+- Every query is keyed by the caller's user id.
+- Status reads select status columns only, never `ciphertext` or `iv`.
+- Decryption happens in one place: the argument of the `ibkrFlexConnector.fetchSnapshot` call. The plaintext exists only for that call.
+- Saving again replaces the token, clears the last result and keeps `accountIdLast4`. A new token must still read the same account. To connect another account, the user disconnects first.
+- Each result is written with `WHERE iv = <the IV the fetch used>`. The IV changes on every save, so a token saved again or disconnected during a fetch wins, and the stale result is dropped.
+- The account binding uses a compare-and-set: the first successful fetch stores the account's last 4 characters only while the column is empty. Any later report from another account records `account-changed` and returns no snapshot. A report with no account records `rejected`.
+- Known limit: the binding compares 4 characters. Two accounts of one user that share their last 4 characters would pass. The approved shape stores only the last 4.
+
+**Snapshot.** `BrokerSnapshot` gained an optional `accountRef` (exactly 4 letters or digits). The Flex report sets it to the account id's last 4 characters. The Codex path leaves it out. Nothing else changed in the contract.
+
+**Routes** (`routes/brokers.ts`, mounted at `/api/v1/brokers` behind Clerk `ensureUser` only):
+
+| Route                  | Does                                                                          |
+| ---------------------- | ----------------------------------------------------------------------------- |
+| `GET /ibkr-flex`       | Status: connected, token last 4, account last 4, expiry, last result, testing |
+| `PUT /ibkr-flex`       | Save `{ token, queryId, expiresOn }`. Write-only: answers status              |
+| `DELETE /ibkr-flex`    | Disconnect: deletes the row (204)                                             |
+| `POST /ibkr-flex/test` | Queues one Flex fetch that checks the token and binds the account (202)       |
+
+- Save reuses the connector's token and query-ID shape checks. The expiry must be a real `YYYY-MM-DD` date from today to 366 days ahead. Extra fields are refused. Each error names the field, never its value.
+- Request bodies can hold a token, and body-parser errors quote the body. So the router answers every error itself with fixed text, and `brokersErrorHandler` catches parser errors before the shared handler, which logs messages and reports to Sentry. Unexpected errors log their class name only.
+- The test fetch runs in `flexJobQueue`: one Flex fetch at a time across the process, one per user, at most 20 waiting. It never holds an HTTP request open. The queue is in memory, so a restart drops waiting fetches, and their rows keep the last result.
+
+**Other doors.** `brokerCredentials.test.ts` checks that the agent API, its middleware and the frontend demo never name broker credentials, and that the router is mounted only behind `ensureUser`. The sandbox sets `BROKER_TOKEN_KEY` to empty, so connections stay off there even with a developer key in `.env`.
+
+**Security review (2026-12-02).** An independent review found one blocking issue. Sentry's Node SDK copies each incoming request body (up to 10 KB) onto error and transaction events by default. So a save that failed after its body was read could have sent the token to Sentry. `lib/sentry.ts` now tells the HTTP integration to keep no body for any `/api/v1/brokers` path. `sentryRequestBody.test.ts` runs the real SDK with a transport that keeps each event in the test. An ordinary route keeps its body there, and the broker route does not. With the fix removed, that test fails with the token in `request.data`. The review also led to two small changes. Broker responses send `Cache-Control: no-store`. A test checks that the broker error handler comes before the shared one in `index.ts`.
+
+**Follow-ups from the review.**
+
+- Disconnect needs a usable key, because the feature-off path touches no table. If the key is lost, users cannot delete their row until it is restored. Deleting the user still removes it.
+- The test fetch has no per-user cooldown. The queue runs first in, first out and holds one fetch per user, so one user cannot starve the others. Many accounts could still fill the 20 places.
+- Other routes still send their request bodies to Sentry, for example position amounts. `maxIncomingRequestBodySize: 'none'` would stop that for every route. It changes what every Sentry error shows, so it needs the owner's decision.
+
+**Not built (proposals).**
+
+- Settings UI. A minimal form is cheap: token, query ID and expiry fields, a **Test connection** button that polls status while `testing` is true, and **Disconnect**. Proposed in the PR, not built.
+- `npm run db:sync` copies the whole production database, so it also copies credential ciphertext to the developer's machine. The rows stay unreadable there (no production key), but excluding the table's data from that dump would be cleaner. It changes the private database access path, so it needs its own approval.
 
 ### Phase 3: Tiger connector
 
@@ -241,7 +311,7 @@ Every FolioBuddy user connects their own brokers. A user's broker credential is 
 - **Write-only after saving.** The browser sends a credential once, over HTTPS, to an owner-only route. No API ever returns it. Settings shows only the connector, the last 4 characters, the expiry and the last sync result.
 - **Encrypted at rest.** AES-256-GCM, with a random IV per value and the user id and connector bound in as associated data, so a ciphertext copied to another user's row fails to decrypt. The key, `BROKER_TOKEN_KEY`, lives only in the server environment (GitHub secret → Coolify via `sync-backend-env.yml`). It is never in the repo, the database or the frontend. Database backups therefore hold only ciphertext.
 - **Decrypted only inside the connector call.** The plaintext lives in memory for one request to the broker. It is never put in logs, Sentry events, error messages, sync-run records or API responses. Broker URLs that carry the token (Flex puts it in the query string) are never logged.
-- **Not reachable through other doors.** The agent API (`AGENT_API_KEY`), admin routes and the demo/sandbox never read the credential table. Tests enforce this.
+- **Not reachable through other doors.** The agent API (`AGENT_API_KEY`), admin routes and the demo/sandbox never read the credential table. `brokerCredentials.test.ts` enforces this.
 - **Revocable.** Disconnect deletes the ciphertext. For Tiger it also calls Tiger's revocation endpoint. Users can also revoke on the broker's side.
 - **Key rotation.** The ciphertext records a key version, so `BROKER_TOKEN_KEY` can be rotated by re-encrypting rows.
 - **The public repo holds no credential.** Spike credentials stay in `~/.foliobuddy/broker-spikes/` (outside any git repo). The global pre-commit secret scanner blocks `.env` files and key shapes.

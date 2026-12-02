@@ -20,6 +20,7 @@ import agentRouter from './routes/agent.js';
 import ibkrRouter from './routes/ibkr.js';
 import ibkrDeviceRouter from './routes/ibkrDevice.js';
 import ibkrHelperRouter, { ibkrHelperErrorHandler } from './routes/ibkrHelper.js';
+import brokersRouter, { brokersErrorHandler } from './routes/brokers.js';
 import healthRouter from './routes/health.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { clerkMiddleware, ensureUser } from './middleware/auth.js';
@@ -43,6 +44,7 @@ import {
 } from './lib/constants.js';
 import { warnOnMissingProductionConfig } from './lib/startupChecks.js';
 import { configureProxyTrust } from './lib/proxyTrust.js';
+import { checkBrokerTokenKey } from './services/brokers/credentialCrypto.js';
 
 import { initSentry } from './lib/sentry.js';
 
@@ -52,6 +54,7 @@ dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 initSentry();
 warnOnMissingProductionConfig();
+checkBrokerTokenKey();
 
 const app = express();
 configureProxyTrust(app, process.env.TRUSTED_PROXY_CIDRS);
@@ -127,6 +130,8 @@ v1Router.use('/export', ensureUser, exportRouter);
 v1Router.use('/users', ensureUser, usersRouter);
 v1Router.use('/agent', agentAuth, agentRouter);
 v1Router.use('/ibkr', ensureUser, ibkrRouter);
+// Clerk sign-in only: the agent API key never reaches broker credentials.
+v1Router.use('/brokers', ensureUser, brokersRouter);
 v1Router.use('/ibkr-device', ibkrDeviceRouter);
 v1Router.use('/ibkr-helper', ibkrHelperRouter);
 
@@ -134,6 +139,7 @@ app.use('/api/v1', v1Router);
 
 app.use('/api/v1/ibkr-helper', ibkrHelperErrorHandler);
 app.use('/api/v1/ibkr/helper-permits', ibkrHelperErrorHandler);
+app.use('/api/v1/brokers', brokersErrorHandler);
 app.use(errorHandler);
 
 process.on('SIGINT', async () => {

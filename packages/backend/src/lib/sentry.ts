@@ -21,6 +21,22 @@ export function isUnrecordedFetch(url: string): boolean {
   }
 }
 
+// Incoming requests whose bodies carry secrets. Sentry copies request bodies onto
+// error and transaction events by default, and a broker credential save sends the
+// user's Flex token in its JSON body.
+const PRIVATE_BODY_PATHS = ['/api/v1/brokers'];
+
+/** Sentry passes the request target: a path, or a whole URL. */
+export function isPrivateRequestBody(url: string): boolean {
+  try {
+    const path = new URL(url, 'http://localhost').pathname.toLowerCase();
+    return PRIVATE_BODY_PATHS.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+  } catch {
+    // Fail closed: keep no body for a target that does not parse.
+    return true;
+  }
+}
+
 export function initSentry(): void {
   const dsn = process.env.SENTRY_DSN;
 
@@ -33,8 +49,9 @@ export function initSentry(): void {
     dsn,
     environment: process.env.NODE_ENV || 'development',
     tracesSampleRate: process.env.NODE_ENV === 'production' ? 0.2 : 1.0,
-    // Replaces the default fetch integration (same name) with one that skips them.
+    // Each replaces the default integration of the same name.
     integrations: [
+      Sentry.httpIntegration({ ignoreIncomingRequestBody: isPrivateRequestBody }),
       Sentry.nativeNodeFetchIntegration({ ignoreOutgoingRequests: isUnrecordedFetch }),
     ],
   });
