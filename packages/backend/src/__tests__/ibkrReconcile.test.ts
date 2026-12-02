@@ -109,14 +109,12 @@ function bystanders() {
   ];
 }
 
-// The statement queries statementCostsFor makes: one user's reports saved by a time.
-const savedBy = (where: any) => (row: FakeRow) =>
+// The statement queries statementCostsFor makes: one user's reports, or one of them.
+const ofUser = (where: any) => (row: FakeRow) =>
   row.userId === where.userId &&
   row.connector === where.connector &&
-  row.savedAt.getTime() <= where.savedAt.lte.getTime() &&
   (!where.asOf || row.asOf.getTime() === where.asOf.getTime());
-const statementCost = ({ userId: _u, connector: _c, savedAt: _s, ...cost }: FakeRow) =>
-  structuredClone(cost);
+const statementCost = ({ userId: _u, connector: _c, ...cost }: FakeRow) => structuredClone(cost);
 
 function fakeTx(positions: FakeRow[], runs: FakeRun[] = [], statements: FakeRow[] = []) {
   const costChanges: FakeRow[] = [];
@@ -132,12 +130,12 @@ function fakeTx(positions: FakeRow[], runs: FakeRun[] = [], statements: FakeRow[
     brokerStatementCost: {
       findFirst: vi.fn(async ({ where }: any) => {
         const [newest] = statements
-          .filter(savedBy(where))
+          .filter(ofUser(where))
           .sort((a, b) => b.asOf.getTime() - a.asOf.getTime());
         return newest ? statementCost(newest) : null;
       }),
       findMany: vi.fn(async ({ where }: any) =>
-        statements.filter(savedBy(where)).map(statementCost)
+        statements.filter(ofUser(where)).map(statementCost)
       ),
     },
     positionCostChange: {
@@ -369,7 +367,6 @@ describe('IBKR statement costs', () => {
     quantity: 20,
     avgCostNative: 39.5,
     asOf: new Date(NOW.getTime() - 20 * HOUR),
-    savedAt: new Date(NOW.getTime() - HOUR),
     ...overrides,
   });
   const buy = (hoursAgo: number) => ({
@@ -401,8 +398,11 @@ describe('IBKR statement costs', () => {
     return reconcileIbkrInTransaction(tx as any, USER, {
       ...options,
       expectedState: preview.state,
+      statementReport: pin(preview),
     });
   }
+  const pin = (preview: { backup: unknown }) =>
+    (preview.backup as { statementReport?: string | null }).statementReport;
 
   it('takes the statement cost while the holding has not traded since, and notes it', async () => {
     const positions = [ibkrCashRow(), linkedStock(), ...bystanders()];
@@ -427,6 +427,7 @@ describe('IBKR statement costs', () => {
       input: fictionalIbkrCapture(NOW),
       statementCosts: true,
     });
+    expect(pin(preview)).toBe(statement().asOf.toISOString());
     expect((preview.backup as { statements?: unknown }).statements).toEqual([
       {
         instrumentId: 101,
@@ -438,6 +439,20 @@ describe('IBKR statement costs', () => {
     ]);
   });
 
+  it('records a null report when none is saved', async () => {
+    const tx = fakeTx([ibkrCashRow(), linkedStock()]);
+    const preview = await reconcileIbkrInTransaction(tx as any, USER, {
+      kind: 'sync',
+      cashPositionId: 'cash',
+      input: fictionalIbkrCapture(NOW),
+      statementCosts: true,
+    });
+    expect(pin(preview)).toBeNull();
+    expect((preview.backup as { statements?: unknown }).statements).toEqual([]);
+    await sync(tx);
+    expect(tx.costChanges).toEqual([note({ avgCostNative: 41.125, source: 'live' })]);
+  });
+
   it('keeps the live average for a Mac check that does not accept statement costs', async () => {
     const tx = fakeTx([ibkrCashRow(), linkedStock()], [], [statement()]);
     const options = {
@@ -447,21 +462,32 @@ describe('IBKR statement costs', () => {
     };
     const preview = await reconcileIbkrInTransaction(tx as any, USER, options);
     expect(preview.backup).not.toHaveProperty('statements');
+    expect(preview.backup).not.toHaveProperty('statementReport');
     await sync(tx, fictionalIbkrCapture(NOW), false);
     expect(tx.costChanges).toEqual([note({ avgCostNative: 41.125, source: 'live' })]);
   });
 
-  it('uses only a report saved before the capture started', async () => {
-    const later = statement({
-      asOf: new Date(NOW.getTime() - 4 * HOUR),
-      avgCostNative: 38,
-      savedAt: new Date(NOW.getTime() + 60000),
-    });
+  it('previews with the newest report', async () => {
+    const later = statement({ asOf: new Date(NOW.getTime() - 4 * HOUR), avgCostNative: 38 });
     const tx = fakeTx([ibkrCashRow(), linkedStock()], [], [statement(), later]);
     await sync(tx);
     expect(tx.costChanges).toEqual([
-      note({ avgCostNative: 39.5, source: 'statement', statementAsOf: statement().asOf }),
+      note({ avgCostNative: 38, source: 'statement', statementAsOf: later.asOf }),
     ]);
+  });
+
+  it('refuses an apply that does not name its preview report', async () => {
+    const tx = fakeTx([ibkrCashRow(), linkedStock()], [], [statement()]);
+    const options = {
+      kind: 'sync' as const,
+      cashPositionId: 'cash',
+      input: fictionalIbkrCapture(NOW),
+      statementCosts: true,
+    };
+    const preview = await reconcileIbkrInTransaction(tx as any, USER, options);
+    await expect(
+      reconcileIbkrInTransaction(tx as any, USER, { ...options, expectedState: preview.state })
+    ).rejects.toThrow(/lacks its statement report/);
   });
 
   it('applies as previewed when a report is saved between preview and apply', async () => {
@@ -475,16 +501,11 @@ describe('IBKR statement costs', () => {
       statementCosts: true,
     };
     const preview = await reconcileIbkrInTransaction(tx as any, USER, options);
-    statements.push(
-      statement({
-        asOf: new Date(NOW.getTime() - 4 * HOUR),
-        avgCostNative: 38,
-        savedAt: new Date(NOW.getTime() + 60000),
-      })
-    );
+    statements.push(statement({ asOf: new Date(NOW.getTime() - 4 * HOUR), avgCostNative: 38 }));
     await reconcileIbkrInTransaction(tx as any, USER, {
       ...options,
       expectedState: preview.state,
+      statementReport: pin(preview),
     });
     expect(positions.find((p) => p.id === 'test')).toMatchObject({ avgCostNative: 39.5 });
   });

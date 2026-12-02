@@ -285,9 +285,11 @@ function exactEvidence(attempt: IbkrSyncAttempt, identity: Identity) {
       before: z.array(z.unknown()).max(101),
       after: z.array(z.unknown()).max(101),
       source: z.unknown(),
+      statementReport: z.string().datetime().nullable().optional(),
       statements: z.array(z.unknown()).max(101).optional(),
     })
     .strict()
+    .refine((b) => (b.statementReport === undefined) === (b.statements === undefined))
     .parse(JSON.parse(attempt.backupText));
   requireIbkr(
     hashIbkrDevice(backup) === attempt.checkpointHash &&
@@ -566,8 +568,9 @@ export async function ibkrDeviceRequest(request: {
           cashPositionId: device.cashPositionId,
           input: exact.capture,
           expectedState: attempt.state,
-          // Apply exactly as previewed: statement costs only if the preview used them.
-          statementCosts: exact.backup.statements !== undefined,
+          // Apply exactly as previewed: the same statement report, or none.
+          statementCosts: exact.backup.statementReport !== undefined,
+          statementReport: exact.backup.statementReport,
         });
         requireIbkr(result.applied && result.runId, 'IBKR apply did not produce a saved run');
         await tx.ibkrSyncAttempt.update({

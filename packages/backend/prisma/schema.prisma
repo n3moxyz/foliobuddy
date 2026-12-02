@@ -106,8 +106,6 @@ model BrokerStatementCost {
   avgCostNative Float
   // The statement's close
   asOf          DateTime
-  // When FolioBuddy saved this report. A sync uses only a report saved before its capture.
-  savedAt       DateTime @default(now())
 
   @@id([userId, connector, asOf, instrumentId])
 }

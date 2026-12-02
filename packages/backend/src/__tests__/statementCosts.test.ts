@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrokerSnapshot } from '../services/brokers/snapshot.js';
 import type { StatementCost } from '../services/brokers/statementCosts.js';
@@ -95,65 +96,85 @@ function snapshot(overrides: Partial<BrokerSnapshot> = {}): BrokerSnapshot {
   };
 }
 
-function cost(overrides: Partial<StatementCost> = {}): StatementCost {
-  return {
-    instrumentId: 7,
-    currency: 'NOK',
-    quantity: 1000,
-    avgCostNative: 8.2,
-    asOf: new Date(at(20)),
-    ...overrides,
-  };
-}
-
-const trade = (symbol: string, currency: string, hoursBeforeRead: number) => ({
-  id: `${symbol}-${hoursBeforeRead}`,
-  symbol,
-  currency,
-  side: 'BUY' as const,
-  quantity: 1,
-  date: at(hoursBeforeRead),
-});
+// The cases the Mac check (scripts/ibkr-sync-helper/audit.mjs) runs too.
+type Trade = { symbol: string; currency: string; hoursBefore: number };
+type RuleHolding = {
+  instrumentId: number;
+  contract: string;
+  yahooSymbol: string;
+  currency: string;
+  quantity: number;
+  averagePrice: number;
+};
+type RuleStatement = {
+  currency: string;
+  quantity: number;
+  avgCostNative: number;
+  closeHoursBefore: number;
+};
+type Rule = {
+  name: string;
+  holding?: Partial<RuleHolding>;
+  statement?: Partial<RuleStatement>;
+  executionsFromHoursBefore?: number;
+  trades?: Trade[];
+  applies: boolean;
+};
+const rules: {
+  firstRead: string;
+  holding: RuleHolding;
+  statement: RuleStatement;
+  cases: Rule[];
+} = JSON.parse(
+  readFileSync(
+    new URL('../../../../scripts/ibkr-sync-helper/statement-rule-cases.json', import.meta.url),
+    'utf8'
+  )
+);
 
 describe('applicableStatementCost', () => {
-  it('applies while the holding has not traded since the statement', () => {
-    expect(applicableStatementCost(cost(), holding(), snapshot())).toEqual(cost());
-    expect(
-      applicableStatementCost(cost({ quantity: 1000.0000001 }), holding(), snapshot())
-    ).toEqual(cost({ quantity: 1000.0000001 }));
+  const read = Date.parse(rules.firstRead);
+  const hoursBefore = (hours: number) => new Date(read - hours * HOUR).toISOString();
+
+  it.each(rules.cases)('$name', (rule) => {
+    const h = { ...rules.holding, ...rule.holding };
+    const s = { ...rules.statement, ...rule.statement };
+    const statement: StatementCost = {
+      instrumentId: h.instrumentId,
+      currency: s.currency,
+      quantity: s.quantity,
+      avgCostNative: s.avgCostNative,
+      asOf: new Date(hoursBefore(s.closeHoursBefore)),
+    };
+    const live = snapshot({
+      readStartedAt: hoursBefore(0),
+      asOf: new Date(read + 60_000).toISOString(),
+      ...(rule.executionsFromHoursBefore !== undefined && {
+        executionsFrom: hoursBefore(rule.executionsFromHoursBefore),
+      }),
+      executions: (rule.trades ?? []).map((t, i) => ({
+        id: `trade-${i}`,
+        symbol: t.symbol,
+        currency: t.currency,
+        side: 'BUY' as const,
+        quantity: 1,
+        date: hoursBefore(t.hoursBefore),
+      })),
+    });
+    const position = holding({
+      instrumentId: h.instrumentId,
+      yahooSymbol: h.yahooSymbol,
+      currency: h.currency,
+      quantity: h.quantity,
+      avgCostNative: h.averagePrice,
+    });
+    expect(applicableStatementCost(statement, position, live)).toEqual(
+      rule.applies ? statement : null
+    );
   });
 
-  it.each([
-    ['no statement', undefined],
-    ['another currency', cost({ currency: 'USD' })],
-    ['another quantity', cost({ quantity: 999 })],
-    ['a close after the read', cost({ asOf: new Date(READ + HOUR) })],
-  ])('keeps the live average with %s', (_label, statement) => {
-    expect(applicableStatementCost(statement, holding(), snapshot())).toBeNull();
-  });
-
-  it('keeps the live average when the trade list does not reach the close', () => {
-    const late = snapshot({ executionsFrom: at(10) });
-    expect(applicableStatementCost(cost(), holding(), late)).toBeNull();
-    // Without a start, the live read covers 89 days.
-    const old = cost({ asOf: new Date(READ - 90 * 24 * HOUR) });
-    expect(applicableStatementCost(old, holding(), snapshot())).toBeNull();
-  });
-
-  it('counts a trade in the last 5 hours before the close as after it', () => {
-    const tokyo = holding({ instrumentId: 8, yahooSymbol: '7203.T', currency: 'JPY' });
-    const close = cost({ instrumentId: 8, currency: 'JPY', asOf: new Date(at(20)) });
-    const lateFill = snapshot({ executions: [trade('7203', 'JPY', 23)] });
-    expect(applicableStatementCost(close, tokyo, lateFill)).toBeNull();
-    const earlierFill = snapshot({ executions: [trade('7203', 'JPY', 26)] });
-    expect(applicableStatementCost(close, tokyo, earlierFill)).toEqual(close);
-  });
-
-  it('ignores trades in other stocks or currencies', () => {
-    const others = snapshot({ executions: [trade('OTHR', 'NOK', 2), trade('SYNO', 'USD', 2)] });
-    expect(applicableStatementCost(cost(), holding(), others)).toEqual(cost());
-    const same = snapshot({ executions: [trade('SYNO', 'NOK', 2)] });
-    expect(applicableStatementCost(cost(), holding(), same)).toBeNull();
+  it('keeps the live average without a statement', () => {
+    expect(applicableStatementCost(undefined, holding(), snapshot())).toBeNull();
   });
 });
 
@@ -165,7 +186,6 @@ describe('saveStatementCosts', () => {
     connector: 'ibkr-flex',
     instrumentId: 7,
     asOf: new Date(at(1)),
-    savedAt: new Date(at(0)),
   };
   const closes = (user = 'user-a') =>
     store.rows.filter((row) => row.userId === user).map((row) => row.asOf.toISOString());
@@ -187,7 +207,6 @@ describe('saveStatementCosts', () => {
         quantity: 1000,
         avgCostNative: 8.5,
         asOf: new Date(at(20)),
-        savedAt: expect.any(Date),
       },
     ]);
   });
@@ -228,7 +247,7 @@ describe('saveStatementCosts', () => {
 });
 
 describe('statementCostsFor', () => {
-  const row = (instrumentId: number, close: number, saved: number) => ({
+  const row = (instrumentId: number, close: number) => ({
     userId: 'user-a',
     connector: 'ibkr-flex',
     instrumentId,
@@ -236,22 +255,30 @@ describe('statementCostsFor', () => {
     quantity: 1000,
     avgCostNative: 8.5,
     asOf: new Date(at(close)),
-    savedAt: new Date(at(saved)),
   });
-  const read = async (capturedFrom: number) => [
-    ...(
-      await statementCostsFor(
-        { brokerStatementCost: table } as never,
-        'user-a',
-        new Date(at(capturedFrom))
-      )
-    ).keys(),
-  ];
+  const read = async (report?: Date | null) => {
+    const result = await statementCostsFor(
+      { brokerStatementCost: table } as never,
+      'user-a',
+      report
+    );
+    return { report: result.report?.toISOString() ?? null, ids: [...result.costs.keys()] };
+  };
 
-  it('reads the newest report saved before the capture started', async () => {
-    store.rows = [row(1, 44, 40), row(2, 44, 40), row(3, 20, 10)];
-    expect(await read(50)).toEqual([]);
-    expect(await read(30)).toEqual([1, 2]);
-    expect(await read(10)).toEqual([3]);
+  beforeEach(() => {
+    store.rows = [row(1, 44), row(2, 44), row(3, 20), { ...row(4, 2), userId: 'user-b' }];
+  });
+
+  it("reads the user's newest report for a preview", async () => {
+    expect(await read()).toEqual({ report: at(20), ids: [3] });
+    store.rows = [];
+    expect(await read()).toEqual({ report: null, ids: [] });
+  });
+
+  it('reads exactly the pinned report for an apply', async () => {
+    expect(await read(new Date(at(44)))).toEqual({ report: at(44), ids: [1, 2] });
+    expect(await read(null)).toEqual({ report: null, ids: [] });
+    // A pruned report yields no costs, so the apply differs from its preview and stops.
+    expect(await read(new Date(at(68)))).toEqual({ report: at(68), ids: [] });
   });
 });

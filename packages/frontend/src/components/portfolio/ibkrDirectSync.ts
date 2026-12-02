@@ -268,6 +268,12 @@ export async function pairHelper(id: string, code: string) {
   notify();
 }
 
+/** The statement report the preview read. The apply must read the same one. */
+function previewStatementReport(backup: unknown): string | null | undefined {
+  const report = (backup as { statementReport?: unknown }).statementReport;
+  return typeof report === 'string' || report === null ? report : undefined;
+}
+
 export function checkpointCashChanges(backup: unknown, id: string) {
   const checkpoint = backup as { before?: unknown; after?: unknown };
   function balances(rows: unknown) {
@@ -489,7 +495,10 @@ export async function syncIbkrDirect(id: string) {
         cashPositionId: id,
         input: capture.capture,
         expectedState: preview.state,
-        ...(capture.statementCosts === true && { statementCosts: true }),
+        ...(capture.statementCosts === true && {
+          statementCosts: true,
+          statementReport: previewStatementReport(preview.backup),
+        }),
       },
       () => {
         appMayHaveChanged = true;

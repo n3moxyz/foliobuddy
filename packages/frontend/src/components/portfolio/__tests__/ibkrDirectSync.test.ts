@@ -142,7 +142,11 @@ beforeEach(() => {
     return {
       applied: input.action === 'apply',
       state: 'reviewed-state',
-      backup: { before: [{ id, ibkrCash: null }], after: [{ id, ibkrCash: { balances: [] } }] },
+      backup: {
+        before: [{ id, ibkrCash: null }],
+        after: [{ id, ibkrCash: { balances: [] } }],
+        ...(input.statementCosts && { statementReport: '2026-12-02T20:00:00.000Z' }),
+      },
       cash: {
         source: 'ibkr',
         capturedAt: captureTime,
@@ -455,10 +459,13 @@ describe('one-click IBKR orchestration', () => {
     helperStatementCosts = true;
     await syncIbkrDirect(id);
     expect(
-      vi.mocked(api.reconcileIbkr).mock.calls.map(([input]) => [input.action, input.statementCosts])
+      vi
+        .mocked(api.reconcileIbkr)
+        .mock.calls.map(([input]) => [input.action, input.statementCosts, input.statementReport])
     ).toEqual([
-      ['preview', true],
-      ['apply', true],
+      ['preview', true, undefined],
+      // The apply reads the report its preview read.
+      ['apply', true, '2026-12-02T20:00:00.000Z'],
     ]);
   });
   it('checks ownership, verifies backup before apply, then independently reads back', async () => {

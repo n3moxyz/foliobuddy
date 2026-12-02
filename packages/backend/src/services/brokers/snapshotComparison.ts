@@ -251,7 +251,8 @@ function holdingDifferences(
   return [...rows, ...orphans];
 }
 
-function avgCostsAgree(a: number, b: number): boolean {
+/** Whether two average costs agree within the rounding tolerance. */
+export function avgCostsAgree(a: number, b: number): boolean {
   return Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * AVG_COST_TOLERANCE;
 }
 

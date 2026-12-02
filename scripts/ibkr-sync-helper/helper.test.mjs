@@ -8,7 +8,7 @@ import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { createPermitConsumer } from './permits.mjs';
 import { collectCapture, normalizeExecutions, sourceData } from './capture.mjs';
-import { hash, savePrivate, verifyCheckpoint, verifyReadback } from './audit.mjs';
+import { hash, savePrivate, statementApplies, verifyCheckpoint, verifyReadback } from './audit.mjs';
 import { createHelper, storeState, secretHash } from './server.mjs';
 import { fixtureCapture, fixtureCheckpoint, response } from './fixtures.test-support.mjs';
 import { stopLaunchAgent } from './launch-agent.mjs';
@@ -224,21 +224,30 @@ test('checkpoint accepts a saved statement cost only where its own reads allow i
     date: new Date(close(capture) + hoursAfterClose * HOUR).toISOString(),
   });
   // A sync whose stock takes cost 73.5 from a statement, against a live average of 75.
-  function sync({ change = () => {}, statement = {}, cost = 73.5, evidence = true } = {}) {
+  function sync({
+    change = () => {},
+    statement = {},
+    cost = 73.5,
+    evidence = true,
+    report = undefined,
+  } = {}) {
     const capture = fixtureCapture();
     change(capture);
     const { backup } = fixtureCheckpoint(capture);
-    if (evidence)
+    const asOf = statement.asOf ?? new Date(close(capture)).toISOString();
+    if (evidence) {
+      backup.statementReport = report === undefined ? asOf : report;
       backup.statements = [
         {
           instrumentId: 777,
           currency: 'USD',
           quantity: 10,
           avgCostNative: 73.5,
-          asOf: new Date(close(capture)).toISOString(),
           ...statement,
+          asOf,
         },
       ];
+    }
     backup.after[1].avgCostNative = cost;
     return () =>
       verifyCheckpoint(
@@ -276,8 +285,15 @@ test('checkpoint accepts a saved statement cost only where its own reads allow i
       { change: (c) => (c.executionsFrom = new Date(close(c) + HOUR).toISOString()) },
       /does not apply/,
     ],
+    [
+      'a cost within rounding of the live average',
+      { statement: { avgCostNative: 74.99 }, cost: 74.99 },
+      /does not apply/,
+    ],
     ['a contract IBKR does not hold', { statement: { instrumentId: 999 } }, /does not hold/],
     ['malformed evidence', { statement: { quantity: 'ten' } }, /evidence is invalid/],
+    ['evidence from another report', { report: '2026-01-01T00:00:00.000Z' }, /evidence is invalid/],
+    ['statements without a report', { report: null }, /evidence is invalid/],
   ]) {
     assert.throws(sync(options), error, label);
   }
@@ -286,6 +302,45 @@ test('checkpoint accepts a saved statement cost only where its own reads allow i
     /does not apply/,
     'a close after the capture'
   );
+});
+
+test("the Mac statement rule gives the server's answer for each shared case", async () => {
+  const rules = JSON.parse(
+    await readFile(new URL('./statement-rule-cases.json', import.meta.url), 'utf8')
+  );
+  const read = Date.parse(rules.firstRead);
+  const at = (hoursBefore) => new Date(read - hoursBefore * 3600000).toISOString();
+  for (const rule of rules.cases) {
+    const h = { ...rules.holding, ...rule.holding };
+    const s = { ...rules.statement, ...rule.statement };
+    const capture = {
+      first: { capturedAt: at(0) },
+      second: { capturedAt: new Date(read + 60000).toISOString() },
+      ...(rule.executionsFromHoursBefore !== undefined && {
+        executionsFrom: at(rule.executionsFromHoursBefore),
+      }),
+      executions: (rule.trades ?? []).map((t) => ({
+        symbol: t.symbol,
+        currency: t.currency,
+        date: at(t.hoursBefore),
+      })),
+    };
+    const holding = {
+      contract_id: h.instrumentId,
+      contract_description: h.contract,
+      currency: h.currency,
+      position: h.quantity,
+      average_price: h.averagePrice,
+    };
+    const statement = {
+      instrumentId: h.instrumentId,
+      currency: s.currency,
+      quantity: s.quantity,
+      avgCostNative: s.avgCostNative,
+      asOf: at(s.closeHoursBefore),
+    };
+    assert.equal(statementApplies(statement, holding, capture), rule.applies, rule.name);
+  }
 });
 
 test('shorter trade history cannot certify a close across an uncovered interval', () => {

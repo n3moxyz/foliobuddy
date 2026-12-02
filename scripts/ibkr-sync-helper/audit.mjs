@@ -45,8 +45,10 @@ export async function savePrivate(directory, name, value) {
 }
 
 // The server's statement cost rule (packages/backend/src/services/brokers/statementCosts.ts).
-// Keep these values equal to the server's.
+// Keep these values equal to the server's. statement-rule-cases.json tests both rules.
 const STATEMENT_QUANTITY_TOLERANCE = 0.000001;
+// Flex and the live API round average cost differently. A smaller gap is rounding.
+const STATEMENT_COST_TOLERANCE = 0.001;
 // IBKR dates a late Tokyo or Seoul fill on the next trade date: 5 hours, plus 2 minutes of
 // execution time tolerance.
 const STATEMENT_TRADE_MARGIN_MS = 5 * 3600000 + 120000;
@@ -54,12 +56,20 @@ const STATEMENT_TRADE_MARGIN_MS = 5 * 3600000 + 120000;
 const DEFAULT_TRADE_COVERAGE_MS = 89 * 86400000;
 const VENUE_SUFFIX = /\.(KS|KQ|T|OL|SI|TW)$/;
 
-/** The saved IBKR statement costs the server used, by contract. */
+/** The saved IBKR statement costs the server used, by contract, all from one report. */
 function statementEvidence(backup) {
   const statements = new Map();
+  const report = backup.statementReport;
+  check(
+    (report === undefined) === (backup.statements === undefined),
+    'The statement cost evidence is invalid.'
+  );
   if (backup.statements === undefined) return statements;
   check(
-    Array.isArray(backup.statements) && backup.statements.length <= 100,
+    (report === null || (typeof report === 'string' && Number.isFinite(Date.parse(report)))) &&
+      Array.isArray(backup.statements) &&
+      backup.statements.length <= 100 &&
+      (report !== null || backup.statements.length === 0),
     'The statement cost evidence is invalid.'
   );
   for (const s of backup.statements) {
@@ -70,7 +80,7 @@ function statementEvidence(backup) {
         Number.isFinite(s.quantity) &&
         Number.isFinite(s.avgCostNative) &&
         s.avgCostNative >= 0 &&
-        Number.isFinite(Date.parse(s.asOf)) &&
+        s.asOf === report &&
         !statements.has(s.instrumentId),
       'The statement cost evidence is invalid.'
     );
@@ -81,10 +91,10 @@ function statementEvidence(backup) {
 
 /**
  * Whether a saved statement may set this holding's cost, by this capture's own reads: same
- * currency and quantity, a close before the capture, and a trade list that covers the time
- * since the close and holds no trade in this stock.
+ * currency and quantity, a close before the capture, a trade list that reaches back to the
+ * close and holds no trade in this stock since then, and a cost outside rounding.
  */
-function statementApplies(statement, holding, capture) {
+export function statementApplies(statement, holding, capture) {
   const firstTime = Date.parse(capture.first.capturedAt);
   const close = Date.parse(statement.asOf);
   const since = close - STATEMENT_TRADE_MARGIN_MS;
@@ -98,7 +108,10 @@ function statementApplies(statement, holding, capture) {
     statement.currency !== holding.currency ||
     Math.abs(statement.quantity - holding.position) > STATEMENT_QUANTITY_TOLERANCE ||
     close > Date.parse(capture.second.capturedAt) ||
-    !(coveredFrom <= since) ||
+    !(coveredFrom <= close) ||
+    Math.abs(statement.avgCostNative - holding.average_price) <=
+      Math.max(Math.abs(statement.avgCostNative), Math.abs(holding.average_price)) *
+        STATEMENT_COST_TOLERANCE ||
     !code
   )
     return false;

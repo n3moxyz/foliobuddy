@@ -7,7 +7,6 @@ CREATE TABLE "BrokerStatementCost" (
     "quantity" DOUBLE PRECISION NOT NULL,
     "avgCostNative" DOUBLE PRECISION NOT NULL,
     "asOf" TIMESTAMP(3) NOT NULL,
-    "savedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "BrokerStatementCost_pkey" PRIMARY KEY ("userId","connector","asOf","instrumentId")
 );

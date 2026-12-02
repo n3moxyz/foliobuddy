@@ -385,7 +385,23 @@ export type IbkrReconcileOptions = {
    * require IBKR's live average, so the sync uses statements only when this is set.
    */
   statementCosts?: boolean;
+  /**
+   * The close of the statement report the preview read (its `backup.statementReport`), or
+   * null when it read none. An apply with statement costs reads exactly this report.
+   */
+  statementReport?: string | null;
 };
+
+/** The report a statement-cost sync reads: the newest on preview, the previewed one on apply. */
+function pinnedReport(options: IbkrReconcileOptions): Date | null | undefined {
+  if (!options.expectedState) return undefined;
+  const pin = options.statementReport;
+  requireIbkr(pin !== undefined, 'The IBKR preview lacks its statement report; preview again');
+  if (pin === null) return null;
+  const report = new Date(pin);
+  requireIbkr(Number.isFinite(report.getTime()), 'The IBKR statement report is invalid');
+  return report;
+}
 
 /** The statements a sync used, so the Mac check can verify each statement cost. */
 function statementEvidence(used: Iterable<StatementCost>) {
@@ -448,13 +464,13 @@ export async function reconcileIbkrInTransaction(
     }
   }
   const cash = snapshot ? brokerCashSnapshot(snapshot) : await manualCash(tx, source);
-  // A statement saved after this capture started never changes it (statementCosts.ts).
+  // The apply reads the report its preview read, so a newer report changes nothing.
   const statements =
     snapshot && options.statementCosts
-      ? await statementCostsFor(tx, userId, new Date(snapshot.readStartedAt))
-      : new Map<number, StatementCost>();
+      ? await statementCostsFor(tx, userId, pinnedReport(options))
+      : null;
   const { patches, fromStatement } = snapshot
-    ? syncPatches(rows, options.cashPositionId, snapshot, cash, statements)
+    ? syncPatches(rows, options.cashPositionId, snapshot, cash, statements?.costs ?? new Map())
     : {
         patches: [cashPatch(cashRow(rows, options.cashPositionId), cash)],
         fromStatement: new Map<string, StatementCost>(),
@@ -492,7 +508,10 @@ export async function reconcileIbkrInTransaction(
     before,
     after,
     source,
-    ...(options.statementCosts && { statements: statementEvidence(fromStatement.values()) }),
+    ...(statements && {
+      statementReport: statements.report?.toISOString() ?? null,
+      statements: statementEvidence(fromStatement.values()),
+    }),
   };
   const financial = (list: Checkpoint[]) =>
     list.map(({ ibkrSyncedAt: _time, ibkrCash, quantity, avgCostNative, ...p }) => ({

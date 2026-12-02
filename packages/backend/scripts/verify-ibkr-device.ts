@@ -147,7 +147,7 @@ async function verifyStatementCosts() {
   await enrollIbkrDevice(sync.id, sync.anchor, sync.selected.enrollment);
   const input = capture();
   const capturedFrom = Date.parse(input.first.capturedAt);
-  const report = (avgCostNative: number, closeBefore: number, savedAt: Date) => ({
+  const report = (avgCostNative: number, closeBefore: number) => ({
     userId: sync.id,
     connector: 'ibkr-flex',
     instrumentId: input.second.positions[0].contract_id,
@@ -155,14 +155,13 @@ async function verifyStatementCosts() {
     quantity: input.second.positions[0].position,
     avgCostNative,
     asOf: new Date(capturedFrom - closeBefore),
-    savedAt,
   });
-  await prisma.brokerStatementCost.create({
-    data: report(41.5, 20 * 3_600_000, new Date(capturedFrom - 60_000)),
-  });
+  const saved = report(41.5, 20 * 3_600_000);
+  await prisma.brokerStatementCost.create({ data: saved });
 
   const live = await sync.call('preview', { capture: input });
   assert.equal('statements' in live.backup, false);
+  assert.equal('statementReport' in live.backup, false);
   verifyCheckpoint(live.backup, input, sync.anchor, live.state);
   await sync.call('failure', { attemptId: live.attemptId, stage: 'checkpoint' });
 
@@ -172,6 +171,7 @@ async function verifyStatementCosts() {
     preview.backup.statements.map((s: { avgCostNative: number }) => s.avgCostNative),
     [41.5]
   );
+  assert.equal(preview.backup.statementReport, saved.asOf.toISOString());
   verifyCheckpoint(preview.backup, reviewed, sync.anchor, preview.state);
   const tampered = structuredClone(preview.backup);
   tampered.statements[0].avgCostNative = 1;
@@ -179,8 +179,9 @@ async function verifyStatementCosts() {
     () => verifyCheckpoint(tampered, reviewed, sync.anchor, preview.state),
     /statement cost does not apply/
   );
-  // A Flex read saves a newer report while this sync waits to apply.
-  await prisma.brokerStatementCost.create({ data: report(40, 4 * 3_600_000, new Date()) });
+  // A Flex read saves a newer report while this sync waits to apply. The apply reads the
+  // report its preview read.
+  await prisma.brokerStatementCost.create({ data: report(40, 4 * 3_600_000) });
   await sync.call('apply', {
     attemptId: preview.attemptId,
     checkpointHash: hashIbkrDevice(preview.backup),

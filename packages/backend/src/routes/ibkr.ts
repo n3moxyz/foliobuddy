@@ -21,6 +21,8 @@ const request = z
       .optional(),
     // The browser's Mac helper accepts saved IBKR statement costs (ibkrSyncService.ts).
     statementCosts: z.boolean().optional(),
+    // The statement report the preview read (its backup.statementReport), sent with apply.
+    statementReport: z.string().datetime().nullable().optional(),
   })
   .superRefine((data, ctx) => {
     if (data.action === 'apply' && !data.expectedState)

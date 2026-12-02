@@ -2,6 +2,7 @@ import { prisma } from '../../lib/prisma.js';
 import { IBKR_FLEX, whileIbkrFlexConnected, type Transaction } from './credentialStore.js';
 import type { BrokerHolding, BrokerSnapshot } from './snapshot.js';
 import {
+  avgCostsAgree,
   CODEX_DEFAULT_COVERAGE_MS,
   EXECUTION_TIME_TOLERANCE_MS,
   FLEX_NEXT_DAY_MARGIN_MS,
@@ -17,9 +18,9 @@ import {
  * traded since that close. After a trade, the sync keeps IBKR's live average until the next
  * statement covers the trade.
  *
- * A sync's preview and its apply must compute the same costs. So a sync uses only the newest
- * report saved before its capture started, and the newest few reports stay saved. A report
- * saved during a sync then changes nothing for that sync.
+ * A sync's preview and its apply must compute the same costs. So the preview records which
+ * report it read (the report's close), and the apply reads exactly that report. The newest
+ * few reports stay saved, so a report saved during a sync changes nothing for that sync.
  */
 
 /** Reports kept per user. A sync's own report survives two newer saves during the sync. */
@@ -57,7 +58,6 @@ async function addStatementCosts(
     await tx.brokerStatementCost.deleteMany({ where: mine });
     return 'saved';
   }
-  const savedAt = new Date();
   await tx.brokerStatementCost.createMany({
     data: holdings.map((h) => ({
       ...mine,
@@ -66,7 +66,6 @@ async function addStatementCosts(
       quantity: h.quantity,
       avgCostNative: h.avgCostNative,
       asOf,
-      savedAt,
     })),
   });
   const kept = await tx.brokerStatementCost.findMany({
@@ -107,38 +106,52 @@ type StatementCostReader = {
   brokerStatementCost: Pick<typeof prisma.brokerStatementCost, 'findFirst' | 'findMany'>;
 };
 
+/** A report's statement costs by IBKR conid, and the report's close (null: no report). */
+export interface StatementReport {
+  report: Date | null;
+  costs: Map<number, StatementCost>;
+}
+
 /**
- * The statement costs, by IBKR conid, of the newest report saved at or before `capturedFrom`
- * (the start of a sync's capture). Empty when no report was saved by then.
+ * The statement costs of one saved report. `report` undefined reads the newest report, as a
+ * preview does. A Date reads the report with that close, as an apply does. null reads none.
  */
 export async function statementCostsFor(
   tx: StatementCostReader,
   userId: string,
-  capturedFrom: Date
-): Promise<Map<number, StatementCost>> {
-  const saved = { userId, connector: IBKR_FLEX, savedAt: { lte: capturedFrom } };
-  const newest = await tx.brokerStatementCost.findFirst({
-    where: saved,
-    orderBy: { asOf: 'desc' },
-    select: { asOf: true },
-  });
-  if (!newest) return new Map();
+  report?: Date | null
+): Promise<StatementReport> {
+  const mine = { userId, connector: IBKR_FLEX };
+  const asOf =
+    report === undefined
+      ? (
+          await tx.brokerStatementCost.findFirst({
+            where: mine,
+            orderBy: { asOf: 'desc' },
+            select: { asOf: true },
+          })
+        )?.asOf
+      : report;
+  if (!asOf) return { report: null, costs: new Map() };
   const rows = await tx.brokerStatementCost.findMany({
-    where: { ...saved, asOf: newest.asOf },
+    where: { ...mine, asOf },
     select: { instrumentId: true, currency: true, quantity: true, avgCostNative: true, asOf: true },
   });
-  return new Map(rows.map((row) => [row.instrumentId, row]));
+  return { report: asOf, costs: new Map(rows.map((row) => [row.instrumentId, row])) };
 }
 
 /**
  * The statement cost to use for a holding in a live IBKR snapshot, or null to keep the
  * live average. The statement applies only while the holding has not traded since it closed:
  * - same currency and quantity, and the statement closed before the snapshot was read
- * - the snapshot's trade list covers the time since the close
+ * - the snapshot's trade list reaches back to the close
  * - that list has no trade in this stock since the close
+ * - the statement cost differs from the live average by more than the 0.1% tolerance, so
+ *   rounding alone never switches the cost back and forth
  *
  * IBKR dates a late Tokyo or Seoul fill on the next trade date. So a trade in the last
- * 5 hours before the close counts as after it.
+ * 5 hours before the close counts as after it. The Mac check mirrors this rule
+ * (scripts/ibkr-sync-helper/audit.mjs), and statement-rule-cases.json tests both.
  */
 export function applicableStatementCost(
   statement: StatementCost | undefined,
@@ -153,7 +166,8 @@ export function applicableStatementCost(
   const coveredFrom = snapshot.executionsFrom
     ? Date.parse(snapshot.executionsFrom)
     : Date.parse(snapshot.readStartedAt) - CODEX_DEFAULT_COVERAGE_MS;
-  if (coveredFrom > since) return null;
+  if (coveredFrom > close) return null;
+  if (avgCostsAgree(statement.avgCostNative, holding.avgCostNative)) return null;
   const code = holding.yahooSymbol.replace(VENUE_SUFFIX, '');
   const traded = snapshot.executions.some(
     (e) => e.symbol === code && e.currency === holding.currency && Date.parse(e.date) >= since

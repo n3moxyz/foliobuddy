@@ -196,6 +196,7 @@ export const api = {
     input: unknown;
     expectedState?: string;
     statementCosts?: boolean;
+    statementReport?: string | null;
   }) =>
     request<IbkrReconciliationResult>('/ibkr/reconcile', {
       method: 'POST',
