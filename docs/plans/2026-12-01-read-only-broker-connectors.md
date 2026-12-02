@@ -1,6 +1,6 @@
 # Read-only broker connectors (IBKR Flex, Tiger OAuth2)
 
-Status: in progress. Phase 1, Phase 2 steps 1 and 2 (with the Settings form) and Phase 3 step 1 are built. Decisions A and B are decided.
+Status: in progress. Phase 1, Phase 2 steps 1 and 2 (with the Settings form) and Phase 3 step 1 are built. Phase 2 step 3 is built and collecting its 3 daily comparisons. Decisions A and B are decided.
 
 ## The rule
 
@@ -136,7 +136,7 @@ Spike scripts: `scripts/broker-spikes/ibkr-flex-inspect.mjs` and `scripts/broker
 
 - How the spike token was handled: enabling the service created an 11-month token with no IP lock. A new 6-hour token replaced it, which cancelled the first one. The token went from the page to `credentials.env` through a one-time RSA key, so it never appeared in a transcript. Production tokens come from each user in Settings (see Multi-user credential security).
 
-**Backend outbound IP** (step 3): still open. This Mac has no production SSH settings. Read the server's public IP from Coolify. If the IP ever changes, Flex returns error 1013, and the connector must show it as "IP changed", not as a generic failure.
+**Backend outbound IP** (step 3): not needed. The production token has no IP restriction, and its first check from the production server passed on 2 December 2026. If an IP restriction is ever added and the IP changes, Flex returns error 1013, and the connector shows it as "IP changed", not as a generic failure.
 
 **Tiger OAuth2** (from Tiger's public discovery document and the Python SDK source):
 
@@ -168,7 +168,7 @@ Spike scripts: `scripts/broker-spikes/ibkr-flex-inspect.mjs` and `scripts/broker
 
 1. ✅ **Done 2026-12-02.** `brokers/ibkrFlex.ts`: `SendRequest` → poll `GetStatement` → parse XML → `BrokerSnapshot`. Respect IBKR's Flex rate limits. Fail closed on unknown sections or non-stock positions (send them to review, as today). → `ibkrFlex.test.ts`, `ibkrFlexReport.test.ts` and `flexXml.test.ts`. The fixtures are synthetic (`__tests__/helpers/ibkrFlex.ts`). They copy the Phase 0 report's structure (element and attribute names, levels, formats), never its values. Details below.
 2. ✅ **Done 2026-12-02.** Credential storage: a `BrokerCredential` table (one row per user and connector), AES-256-GCM encryption, and owner-only routes to save, read status, test and disconnect. → `credentialCrypto.test.ts`, `credentialStore.test.ts`, `routes/brokers.test.ts`, `flexJobQueue.test.ts`, `brokerCredentials.test.ts`, and `scripts/verify-broker-credentials.ts` against real Postgres in CI. Details below.
-3. Verification: preview Flex snapshots without applying them, and diff each one against the latest Codex run. → verify: at least 3 daily diffs show no unexplained difference.
+3. **Built 2026-12-02, collecting results.** Verification: preview Flex snapshots without applying them, and diff each one against the latest Codex run. → verify: at least 3 daily diffs show no unexplained difference. Settings → IBKR Flex Connection → **Flex vs Codex Check** says when it passes. Details below.
 4. Switch over: Flex applies through the same review, checkpoint and verify steps. The daily schedule and **Sync IBKR** (desktop and phone) use Flex. → verify: one scheduled run and one on-demand run reach "Synced and verified".
 
 #### Phase 2 step 1: what was built and decided
@@ -306,6 +306,31 @@ Settings → **IBKR Flex Connection** (`components/settings/IbkrFlexSettings.tsx
 Open:
 
 - `unsupported` covers both a wrong query shape and a refused holding (a non-stock or a short). The form cannot say which. Storing a finer result code would let Settings name the exact query setting.
+
+#### Phase 2 step 3: Flex vs Codex comparisons (built 2026-12-02)
+
+Each Flex check now compares its report with the Codex sync closest to it in time, and stores the result. Nothing changes holdings.
+
+- **When:** a daily job at 12:00 UTC (20:00 SGT) queues one check for each user with a saved token and a Codex sync recent enough to compare. **Check Connection** also compares. By 20:00 SGT IBKR has usually built the previous US day's report, and the Mac's 06:00 SGT sync is 6 or 7 hours before that report's close.
+- **Which sync:** the `IbkrSyncRun` (`kind: 'sync'`) whose capture is closest to the Flex close, within 48 hours, from the nearest 10 runs on each side. A restored run still counts: its capture is a real broker read. The stored capture is validated again at the time it was read (`ibkrCaptureSnapshot(raw, now)`). A capture that no longer validates is skipped for the next closest.
+- **Pure comparison** (`services/brokers/snapshotComparison.ts`):
+  - The reads are hours apart, and each holds exactly the trades in its own list. So the two execution lists are paired in full, and the trades only one read lists, from the start of shared coverage on, must account for each quantity difference. A difference they account for is **explained**. Trades that predict a change that did not happen are **unexplained**, even when the quantities agree. Trades in a stock that neither read holds must cancel out, or they are unexplained.
+  - This works in either order of the two reads. It also covers a Tokyo or Seoul fill that IBKR dates on the day after the Flex report: such a fill can come from 19:00 ET, before the 23:59:59 ET close. A first version replayed trades by time between the two reads, and review found that it failed in both cases.
+  - Holdings match by conid. A ticker or currency mismatch on one conid is unexplained. Trades match holdings by bare ticker and currency, as reconciliation does.
+  - Average cost passes within 0.1%. Outside that, trades only one read lists explain it.
+  - Cash compares each currency's own balance, not USD: the reads use different FX rates. A zero balance that one read leaves out is ignored. A cash difference in a currency with trades between the reads is explained. Dividends, interest and FX conversions between the reads are not in either snapshot, so they show as unexplained.
+  - Executions pair by id, then by fill (ticker, currency, side, quantity, time within 2 minutes), because the two APIs may number executions differently. An execution only one read lists is unexplained when both lists cover its time: from the later coverage start to the earlier of the Codex read and 5 hours before the Flex close. Without a start, Codex covers about 90 days.
+  - Result: `match` (no differences), `explained` (all explained) or `differs`.
+- **Storage** (`BrokerComparison`, migration `20261202150000_broker_comparisons`, one new table): the result and its details, keyed by user, connector, Flex close and Codex run, so a repeat replaces the row. The newest 30 per user stay. Details hold symbols, quantities and cash, so they never reach a log: logs carry the result code or the error class only.
+- **Read:** `GET /api/v1/brokers/ibkr-flex/comparisons` (Clerk only, `no-store`, empty when connections are off). Disconnect deletes the user's comparisons, so a new connection, which may read another account, starts a new check.
+- **Settings:** **Flex vs Codex Check** under the connection. It says where the check stands (the newest reports in a row without an unexplained difference; one report compared twice counts once) and lists each report. A report with differences expands to a table. Quantities and cash follow the global privacy toggle.
+
+Open:
+
+- The first comparisons will show whether Flex `costBasisPrice` and the live API's average price agree within 0.1%, and whether the two APIs list the same executions. Widen a tolerance only with evidence from those rows.
+- Flex lists stock trades only. If the Codex capture also lists FX or option trades, those show as unexplained executions. Filter them only after a real row shows one.
+- A cash difference counts as explained by any trade in that currency, whatever its size. On a day with trades in every currency, cash is barely checked. The snapshots carry no trade prices, so a stronger check needs them first.
+- When the Codex trade list starts after the earlier read (the month-to-date fallback, early in a month), trades in that gap are in neither list, so the comparison shows a false difference. It never shows a false pass.
 
 ### Phase 3: Tiger connector
 

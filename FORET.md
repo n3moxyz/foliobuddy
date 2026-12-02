@@ -1,5 +1,18 @@
 # FOR[ET].md - FolioBuddy
 
+## Comparing two reads taken hours apart (2 December 2026)
+
+Before Flex replaces the Codex sync, it has to prove it reads the same account the same way. So every day FolioBuddy now fetches a Flex report and compares it with the Mac's Codex sync, without applying either. Three reports in a row with no unexplained difference pass the check.
+
+The tricky part is time. The Codex sync reads live at 6am Singapore time. The Flex report describes the account at 23:59:59 New York time, which is about 1pm the next afternoon in Singapore. Anything traded in between makes the two reads disagree, and that disagreement is correct. Think of two photos of a shop shelf taken hours apart: a missing box is only a problem if no sale explains it. So the comparison looks for the sales receipts that only one photo's pile contains. Each read lists its own trades, and every holding difference must be accounted for by the trades only one read lists. A difference those trades account for is "explained". Trades that should have changed a holding that stayed the same are flagged too, and so are trades in a stock that neither read holds.
+
+The first version replayed trades by clock time between the two reads instead. A review caught two ways that went wrong. A Tokyo trade at 9:30am on 2 December is 7:30pm on 1 December in New York, before the Flex close, yet IBKR files it under 2 December, so the 1 December report rightly leaves it out. And a trade in a stock neither read listed was never checked at all, which could have passed a report that dropped a holding. Comparing the two trade lists directly fixes both, and it does not care which read came first.
+
+Two smaller lessons:
+
+- Cash is compared per currency, never in USD. The two reads convert at different FX rates, so a USD total would differ even when every balance agrees.
+- The report's date has to be read in New York. Formatted in Singapore, the 23:59:59 close lands on the next day, and every report would look one day late.
+
 ## A Settings form for the IBKR Flex token (2 December 2026)
 
 The Flex credential routes shipped without a screen, so the only way to save a token was a script in the browser console. Settings now has an **IBKR Flex Connection** section: paste the token, query ID and expiry, then FolioBuddy saves it and runs one check. It does not change the portfolio yet.
