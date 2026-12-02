@@ -226,25 +226,36 @@ Otherwise the sync uses the live average. Each sync or restore that changes a co
   same or an earlier close changes nothing. A report without holdings clears them.
   Disconnecting IBKR Flex deletes them.
 - **Rule:** same currency and quantity, a close before the capture, a trade list that
-  reaches 5 hours and 2 minutes before the close, and no trade in that stock since then.
-  IBKR dates a late Tokyo or Seoul fill on the next trade date, which the 5 hours cover.
-- **Preview equals apply:** a sync reads only the newest report saved before its capture
-  started. A Flex read during a sync therefore cannot make its apply differ from its
-  preview. A failed apply would block the worker.
+  reaches back to the close, and no trade in that stock since 5 hours and 2 minutes before
+  the close. IBKR dates a late Tokyo or Seoul fill on the next trade date, which the
+  5 hours cover. The statement cost must also differ from the live average by more than
+  0.1%. A smaller gap is rounding, and the sync keeps the live average.
+- **Preview equals apply:** the preview reads the newest report and records its close
+  (`backup.statementReport`). The apply reads exactly that report. A Flex read during a
+  sync therefore cannot make its apply differ from its preview. A failed apply would
+  block the worker.
+- **Shared rule cases:** `scripts/ibkr-sync-helper/statement-rule-cases.json` holds
+  synthetic cases. The server tests and the Mac check tests both run them, so the two
+  rules cannot drift apart silently.
 - **Opt-in:** the server uses statement costs only when the Mac check asks for them. The
   worker sends `statementCosts: true` with its preview. The browser helper adds
   `statementCosts: true` to its capture reply, and the browser forwards it to preview and
   apply. Older installed workers and helpers do not ask, so they keep the live average.
 - **Mac check:** `verifyCheckpoint` (`scripts/ibkr-sync-helper/audit.mjs`) accepts a cost
   other than IBKR's live average only when the checkpoint lists that holding's statement
-  (`backup.statements`) and the same rule holds against the Mac's own capture. It trusts
-  the server's saved statement value, which came from IBKR's Flex service.
-  `scripts/verify-ibkr-device.ts` runs this check on real server checkpoints.
+  (`backup.statements`, all from `backup.statementReport`) and the same rule holds against
+  the Mac's own capture. It trusts the server's saved statement value, which came from
+  IBKR's Flex service. `scripts/verify-ibkr-device.ts` runs this check on real server
+  checkpoints.
+- **Limit:** Flex reports keep only the account's last four digits, and the Codex capture
+  has no account number. So nothing checks that the Flex report and the live read come
+  from the same account. Connect the Flex token of the account the Mac reads.
 
 To update a Mac after the backend deploys, pull `main` in that Mac's FolioBuddy workspace.
 Then run `npm run ibkr:worker:setup -- --enable` for the daily worker, or
 `npm run ibkr:helper:setup` for the browser helper. Both stage the new runtime. Update the
-backend first: an older backend rejects the worker's new preview field.
+backend first: an older backend rejects the worker's new preview field. To roll back, roll
+back the Macs first, then the backend.
 
 ## Failures and recovery
 
