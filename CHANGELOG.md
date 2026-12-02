@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.74.0
+
+- Use IBKR's statement cost for each IBKR holding. The statement subtracts capital that a company paid back to its shareholders, which IBKR's live average price leaves in. A holding traded since the last statement keeps the live average until the next statement covers the trade.
+- Note each change to an IBKR holding's average cost. Position details list the notes under Cost Changes, with the source of each cost.
+- To use statement costs, update the Mac that runs the daily IBKR sync. Until then, it keeps the live average.
+
 ## v1.73.0
 
 - Compare each day's IBKR Flex report with the closest sync from your Mac, in Settings under IBKR Flex Connection. Each report shows whether the two reads match, differ only by trades made between them, or differ in ways to review. Nothing changes in your portfolio.
