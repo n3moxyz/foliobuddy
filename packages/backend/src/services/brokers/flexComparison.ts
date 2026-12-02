@@ -3,7 +3,13 @@ import { z } from 'zod';
 import { logger } from '../../lib/logger.js';
 import { prisma } from '../../lib/prisma.js';
 import { brokerKeyring, type BrokerKeyring } from './credentialCrypto.js';
-import { IBKR_FLEX, fetchStoredIbkrFlexSnapshot, ibkrFlexUserIds } from './credentialStore.js';
+import {
+  IBKR_FLEX,
+  fetchStoredIbkrFlexSnapshot,
+  ibkrFlexUserIds,
+  whileIbkrFlexConnected,
+  type Transaction,
+} from './credentialStore.js';
 import { flexJobQueue, type FlexJobQueue } from './flexJobQueue.js';
 import { ibkrCaptureSnapshot } from './ibkrCodex.js';
 import type { BrokerSnapshot } from './snapshot.js';
@@ -83,28 +89,32 @@ async function closestCodexRead(userId: string, at: number): Promise<CodexRead |
   return null;
 }
 
-async function pruneComparisons(userId: string): Promise<void> {
-  const old = await prisma.brokerComparison.findMany({
+async function pruneComparisons(tx: Transaction, userId: string): Promise<void> {
+  const old = await tx.brokerComparison.findMany({
     where: { userId, connector: IBKR_FLEX },
     orderBy: [{ flexAsOf: 'desc' }, { createdAt: 'desc' }],
     skip: MAX_COMPARISONS,
     select: { id: true },
   });
   if (old.length)
-    await prisma.brokerComparison.deleteMany({ where: { id: { in: old.map((row) => row.id) } } });
+    await tx.brokerComparison.deleteMany({ where: { id: { in: old.map((row) => row.id) } } });
 }
+
+/** A stored comparison's result, or why nothing was stored. */
+export type ComparisonOutcome = ComparisonResult | 'no-recent-sync' | 'disconnected';
 
 /**
  * Compares a Flex snapshot with the closest Codex sync and stores the result. The same
- * report and sync compared again replace the earlier row. Returns null when no Codex sync
- * is close enough.
+ * report and sync compared again replace the earlier row. Stores nothing when no Codex
+ * sync is close enough, or when the connection the snapshot came from has ended.
  */
 export async function recordFlexComparison(
   userId: string,
-  flex: BrokerSnapshot
-): Promise<ComparisonResult | null> {
+  flex: BrokerSnapshot,
+  connectedAt: Date
+): Promise<ComparisonOutcome> {
   const codex = await closestCodexRead(userId, Date.parse(flex.asOf));
-  if (!codex) return null;
+  if (!codex) return 'no-recent-sync';
   const details = compareFlexWithCodex(flex, codex.snapshot);
   const key = {
     userId,
@@ -117,13 +127,16 @@ export async function recordFlexComparison(
     result: details.result,
     details: details as unknown as Prisma.InputJsonValue,
   };
-  await prisma.brokerComparison.upsert({
-    where: { userId_connector_flexAsOf_codexRunId: key },
-    create: { ...key, ...data },
-    update: data,
+  // A disconnect during the comparison must not leave this account's row for the next one.
+  const stored = await whileIbkrFlexConnected(userId, connectedAt, async (tx) => {
+    await tx.brokerComparison.upsert({
+      where: { userId_connector_flexAsOf_codexRunId: key },
+      create: { ...key, ...data },
+      update: data,
+    });
+    await pruneComparisons(tx, userId);
   });
-  await pruneComparisons(userId);
-  return details.result;
+  return stored ? details.result : 'disconnected';
 }
 
 /**
@@ -134,8 +147,8 @@ export async function checkIbkrFlex(userId: string, keyring: BrokerKeyring): Pro
   const fetched = await fetchStoredIbkrFlexSnapshot(userId, keyring);
   if (!fetched || !('snapshot' in fetched)) return;
   try {
-    const result = await recordFlexComparison(userId, fetched.snapshot);
-    logger.info('IBKR Flex comparison', { result: result ?? 'no-recent-sync' });
+    const result = await recordFlexComparison(userId, fetched.snapshot, fetched.connectedAt);
+    logger.info('IBKR Flex comparison', { result });
   } catch (error) {
     // The class name only: a message could name a holding.
     logger.error('IBKR Flex comparison failed', {
@@ -185,7 +198,8 @@ export async function listFlexComparisons(userId: string): Promise<StoredCompari
 
 /**
  * Queues one Flex check for each user with a saved token and a recent Codex sync. A user
- * with a check already waiting keeps that one. Returns how many were queued.
+ * with a check already waiting keeps that one. When the queue is full, waits for it to
+ * drain, so no user loses the day's check. Returns how many were queued.
  */
 export async function queueDailyFlexComparisons(
   keyring: BrokerKeyring | null = brokerKeyring(),
@@ -201,7 +215,13 @@ export async function queueDailyFlexComparisons(
       select: { id: true },
     });
     if (!recent) continue;
-    if (queue.enqueue(userId, () => checkIbkrFlex(userId, keyring)) === 'queued') queued += 1;
+    const job = () => checkIbkrFlex(userId, keyring);
+    let outcome = queue.enqueue(userId, job);
+    while (outcome === 'full') {
+      await queue.idle();
+      outcome = queue.enqueue(userId, job);
+    }
+    if (outcome === 'queued') queued += 1;
   }
   return queued;
 }

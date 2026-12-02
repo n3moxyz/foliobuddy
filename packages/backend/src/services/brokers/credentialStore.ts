@@ -28,6 +28,8 @@ import type { BrokerConnector, BrokerSnapshot } from './snapshot.js';
 
 export const IBKR_FLEX = 'ibkr-flex';
 
+export type Transaction = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+
 /** `ok`, or why the last fetch failed. Fixed codes only, never broker text. */
 export type BrokerResult = 'ok' | 'account-changed' | 'unreadable' | 'error' | IbkrFlexFailure;
 
@@ -168,7 +170,10 @@ async function recordResult(
   return count > 0;
 }
 
-export type StoredFetch = { result: 'ok'; snapshot: BrokerSnapshot } | { result: BrokerResult };
+/** `connectedAt` names the connection the snapshot came from: a reconnect makes a new one. */
+export type StoredFetch =
+  | { result: 'ok'; snapshot: BrokerSnapshot; connectedAt: Date }
+  | { result: BrokerResult };
 
 /**
  * Fetches one Flex report with the user's saved credential and records the result.
@@ -183,7 +188,14 @@ export async function fetchStoredIbkrFlexSnapshot(
 ): Promise<StoredFetch | null> {
   const row = await prisma.brokerCredential.findUnique({
     where: rowKey(userId),
-    select: { ciphertext: true, iv: true, keyVersion: true, queryId: true, accountIdLast4: true },
+    select: {
+      ciphertext: true,
+      iv: true,
+      keyVersion: true,
+      queryId: true,
+      accountIdLast4: true,
+      createdAt: true,
+    },
   });
   if (!row) return null;
   let snapshot: BrokerSnapshot;
@@ -211,5 +223,27 @@ export async function fetchStoredIbkrFlexSnapshot(
     return (await recordResult(userId, row.iv, result)) ? { result } : null;
   }
   if (!(await recordResult(userId, row.iv, 'ok', accountRef))) return null;
-  return { result: 'ok', snapshot };
+  return { result: 'ok', snapshot, connectedAt: row.createdAt };
+}
+
+/**
+ * Runs `write` in a transaction while the Flex connection from `connectedAt` stays in place.
+ * The row lock makes a disconnect wait until `write` commits, and the disconnect then
+ * deletes what it wrote. A connection already deleted, or replaced by a new one, makes this
+ * return false without running `write`. A saved replacement token keeps the connection.
+ */
+export async function whileIbkrFlexConnected(
+  userId: string,
+  connectedAt: Date,
+  write: (tx: Transaction) => Promise<void>
+): Promise<boolean> {
+  return prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<{ createdAt: Date }[]>`
+      SELECT "createdAt" FROM "BrokerCredential"
+      WHERE "userId" = ${userId} AND "connector" = ${IBKR_FLEX}
+      FOR KEY SHARE`;
+    if (rows[0]?.createdAt.getTime() !== connectedAt.getTime()) return false;
+    await write(tx);
+    return true;
+  });
 }

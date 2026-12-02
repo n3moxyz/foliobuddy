@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   userIds: vi.fn(),
   failRuns: null as Error | null,
+  disconnected: false,
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -117,6 +118,15 @@ vi.mock('../services/brokers/credentialStore.js', () => ({
   IBKR_FLEX: 'ibkr-flex',
   fetchStoredIbkrFlexSnapshot: mocks.fetch,
   ibkrFlexUserIds: mocks.userIds,
+  // The real one locks the credential row. Here the "transaction" is the same fake client.
+  whileIbkrFlexConnected: vi.fn(
+    async (_userId: string, _connectedAt: Date, write: (tx: unknown) => Promise<void>) => {
+      if (mocks.disconnected) return false;
+      const { prisma } = await import('../lib/prisma.js');
+      await write(prisma);
+      return true;
+    }
+  ),
 }));
 
 const {
@@ -136,6 +146,8 @@ const FLEX_AS_OF = '2026-12-02T04:59:59.000Z';
 const CLOSE_SYNC = new Date('2026-12-01T22:00:00.000Z');
 const DAY_BEFORE_SYNC = new Date('2026-11-30T22:00:00.000Z');
 const TOO_FAR_SYNC = new Date('2026-11-28T22:00:00.000Z');
+// When the saved Flex connection was made.
+const CONNECTED = new Date('2026-11-01T00:00:00.000Z');
 
 function run(id: string, readAt: Date, userId = ALICE): Run {
   // Saved a minute after the read, like a real sync.
@@ -181,6 +193,7 @@ beforeEach(() => {
   db.runs = [];
   db.rows = [];
   mocks.failRuns = null;
+  mocks.disconnected = false;
   vi.clearAllMocks();
 });
 
@@ -191,7 +204,7 @@ describe('recordFlexComparison', () => {
       run('run-day-before', DAY_BEFORE_SYNC),
       run('run-close', CLOSE_SYNC),
     ];
-    await expect(recordFlexComparison(ALICE, flexSnapshot())).resolves.toBe('match');
+    await expect(recordFlexComparison(ALICE, flexSnapshot(), CONNECTED)).resolves.toBe('match');
     expect(db.rows).toHaveLength(1);
     expect(db.rows[0]).toMatchObject({
       userId: ALICE,
@@ -212,7 +225,7 @@ describe('recordFlexComparison', () => {
         run(`run-after-${i}`, new Date(Date.parse(FLEX_AS_OF) + (i + 1) * 3 * 3_600_000))
       ),
     ];
-    await recordFlexComparison(ALICE, flexSnapshot());
+    await recordFlexComparison(ALICE, flexSnapshot(), CONNECTED);
     expect(db.rows[0].codexRunId).toBe('run-just-before');
   });
 
@@ -222,7 +235,7 @@ describe('recordFlexComparison', () => {
       source: { second: { capturedAt: CLOSE_SYNC.toISOString() } },
     };
     db.runs = [run('run-day-before', DAY_BEFORE_SYNC), broken];
-    await expect(recordFlexComparison(ALICE, flexSnapshot())).resolves.toBe('match');
+    await expect(recordFlexComparison(ALICE, flexSnapshot(), CONNECTED)).resolves.toBe('match');
     expect(db.rows[0].codexRunId).toBe('run-day-before');
     expect(mocks.logger.warn).toHaveBeenCalledWith(
       'IBKR Flex comparison skipped an unreadable sync',
@@ -232,20 +245,33 @@ describe('recordFlexComparison', () => {
 
   it('stores nothing when no Codex sync is within 48 hours', async () => {
     db.runs = [run('run-far', TOO_FAR_SYNC), run('run-other-user', CLOSE_SYNC, BOB)];
-    await expect(recordFlexComparison(ALICE, flexSnapshot())).resolves.toBeNull();
+    await expect(recordFlexComparison(ALICE, flexSnapshot(), CONNECTED)).resolves.toBe(
+      'no-recent-sync'
+    );
     expect(db.rows).toEqual([]);
   });
 
   it('stores a difference the reads disagree on', async () => {
     db.runs = [run('run-close', CLOSE_SYNC)];
-    await expect(recordFlexComparison(ALICE, flexSnapshot(FLEX_AS_OF, 25))).resolves.toBe(
-      'differs'
-    );
+    await expect(
+      recordFlexComparison(ALICE, flexSnapshot(FLEX_AS_OF, 25), CONNECTED)
+    ).resolves.toBe('differs');
     expect(db.rows[0].details).toMatchObject({
       holdings: [
         expect.objectContaining({ field: 'quantity', flex: 25, codex: 20, explained: false }),
       ],
     });
+  });
+
+  it('stores nothing when the connection ended during the comparison', async () => {
+    db.runs = [run('run-close', CLOSE_SYNC)];
+    mocks.disconnected = true;
+    await expect(recordFlexComparison(ALICE, flexSnapshot(), CONNECTED)).resolves.toBe(
+      'disconnected'
+    );
+    expect(db.rows).toEqual([]);
+    const { whileIbkrFlexConnected } = await import('../services/brokers/credentialStore.js');
+    expect(whileIbkrFlexConnected).toHaveBeenCalledWith(ALICE, CONNECTED, expect.any(Function));
   });
 
   it('replaces a repeated comparison and keeps only the newest reports', async () => {
@@ -262,8 +288,8 @@ describe('recordFlexComparison', () => {
       createdAt: new Date('2026-10-01T00:00:00.000Z'),
     }));
     db.rows.push({ ...db.rows[0], id: 'bob-row', userId: BOB });
-    await recordFlexComparison(ALICE, flexSnapshot());
-    await recordFlexComparison(ALICE, flexSnapshot());
+    await recordFlexComparison(ALICE, flexSnapshot(), CONNECTED);
+    await recordFlexComparison(ALICE, flexSnapshot(), CONNECTED);
     const alice = db.rows.filter((row) => row.userId === ALICE);
     expect(alice).toHaveLength(MAX_COMPARISONS);
     expect(alice.some((row) => row.id === 'old-0')).toBe(false);
@@ -280,7 +306,11 @@ describe('checkIbkrFlex', () => {
     mocks.fetch.mockResolvedValueOnce(null);
     await checkIbkrFlex(ALICE, KEYRING);
     expect(db.rows).toEqual([]);
-    mocks.fetch.mockResolvedValueOnce({ result: 'ok', snapshot: flexSnapshot() });
+    mocks.fetch.mockResolvedValueOnce({
+      result: 'ok',
+      snapshot: flexSnapshot(),
+      connectedAt: CONNECTED,
+    });
     await checkIbkrFlex(ALICE, KEYRING);
     expect(mocks.fetch).toHaveBeenLastCalledWith(ALICE, KEYRING);
     expect(db.rows).toHaveLength(1);
@@ -289,7 +319,11 @@ describe('checkIbkrFlex', () => {
 
   it('logs only the error class when a comparison fails, and never throws', async () => {
     mocks.failRuns = new Error('TEST 20 shares at 41.125');
-    mocks.fetch.mockResolvedValueOnce({ result: 'ok', snapshot: flexSnapshot() });
+    mocks.fetch.mockResolvedValueOnce({
+      result: 'ok',
+      snapshot: flexSnapshot(),
+      connectedAt: CONNECTED,
+    });
     await expect(checkIbkrFlex(ALICE, KEYRING)).resolves.toBeUndefined();
     expect(mocks.logger.error).toHaveBeenCalledWith('IBKR Flex comparison failed', {
       name: 'Error',
@@ -303,7 +337,11 @@ describe('queueDailyFlexComparisons', () => {
     const now = CLOSE_SYNC.getTime() + 14 * 3_600_000;
     db.runs = [run('run-close', CLOSE_SYNC), run('bob-old', TOO_FAR_SYNC, BOB)];
     mocks.userIds.mockResolvedValue([ALICE, BOB]);
-    mocks.fetch.mockResolvedValue({ result: 'ok', snapshot: flexSnapshot() });
+    mocks.fetch.mockResolvedValue({
+      result: 'ok',
+      snapshot: flexSnapshot(),
+      connectedAt: CONNECTED,
+    });
     const queue = new FlexJobQueue();
     await expect(queueDailyFlexComparisons(KEYRING, queue, now)).resolves.toBe(1);
     expect(queue.has(ALICE)).toBe(true);
@@ -311,6 +349,21 @@ describe('queueDailyFlexComparisons', () => {
     await queue.idle();
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
     expect(db.rows).toHaveLength(1);
+  });
+
+  it('waits for room when the queue is full, so no user loses the day', async () => {
+    const now = CLOSE_SYNC.getTime() + 14 * 3_600_000;
+    db.runs = [run('run-close', CLOSE_SYNC), run('bob-close', CLOSE_SYNC, BOB)];
+    mocks.userIds.mockResolvedValue([ALICE, BOB]);
+    mocks.fetch.mockResolvedValue({
+      result: 'ok',
+      snapshot: flexSnapshot(),
+      connectedAt: CONNECTED,
+    });
+    const queue = new FlexJobQueue(1);
+    await expect(queueDailyFlexComparisons(KEYRING, queue, now)).resolves.toBe(2);
+    await queue.idle();
+    expect(mocks.fetch.mock.calls.map(([userId]) => userId)).toEqual([ALICE, BOB]);
   });
 
   it('does nothing when broker connections are off', async () => {
@@ -322,8 +375,8 @@ describe('queueDailyFlexComparisons', () => {
 describe('listFlexComparisons', () => {
   it("lists the user's comparisons, newest report first", async () => {
     db.runs = [run('run-day-before', DAY_BEFORE_SYNC), run('run-close', CLOSE_SYNC)];
-    await recordFlexComparison(ALICE, flexSnapshot('2026-12-01T04:59:59.000Z'));
-    await recordFlexComparison(ALICE, flexSnapshot());
+    await recordFlexComparison(ALICE, flexSnapshot('2026-12-01T04:59:59.000Z'), CONNECTED);
+    await recordFlexComparison(ALICE, flexSnapshot(), CONNECTED);
     const list = await listFlexComparisons(ALICE);
     expect(list.map((c) => [c.flexAsOf, c.codexAsOf, c.result])).toEqual([
       [FLEX_AS_OF, CLOSE_SYNC.toISOString(), 'match'],
