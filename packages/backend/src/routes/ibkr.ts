@@ -19,6 +19,8 @@ const request = z
       .string()
       .regex(/^[a-f0-9]{64}$/)
       .optional(),
+    // The browser's Mac helper accepts saved IBKR statement costs (ibkrSyncService.ts).
+    statementCosts: z.boolean().optional(),
   })
   .superRefine((data, ctx) => {
     if (data.action === 'apply' && !data.expectedState)

@@ -9,6 +9,8 @@ import {
   type KeyObject,
 } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+// The Mac check itself, so the server's checkpoints are verified as a worker verifies them.
+import { verifyCheckpoint, verifyReadback } from '../../../scripts/ibkr-sync-helper/audit.mjs';
 import { prisma, basePrisma } from '../src/lib/prisma.js';
 import {
   enrollIbkrDevice,
@@ -135,6 +137,70 @@ const capture = () => {
 };
 const financial = () =>
   prisma.position.findMany({ where: { userId: owner }, orderBy: { id: 'asc' } });
+/**
+ * A worker that accepts statement costs gets the saved IBKR statement's cost, and the Mac
+ * check accepts the checkpoint. A report saved between preview and apply changes nothing.
+ * A worker that does not accept them keeps IBKR's live average.
+ */
+async function verifyStatementCosts() {
+  const sync = await scenario('statement-cost');
+  await enrollIbkrDevice(sync.id, sync.anchor, sync.selected.enrollment);
+  const input = capture();
+  const capturedFrom = Date.parse(input.first.capturedAt);
+  const report = (avgCostNative: number, closeBefore: number, savedAt: Date) => ({
+    userId: sync.id,
+    connector: 'ibkr-flex',
+    instrumentId: input.second.positions[0].contract_id,
+    currency: 'USD',
+    quantity: input.second.positions[0].position,
+    avgCostNative,
+    asOf: new Date(capturedFrom - closeBefore),
+    savedAt,
+  });
+  await prisma.brokerStatementCost.create({
+    data: report(41.5, 20 * 3_600_000, new Date(capturedFrom - 60_000)),
+  });
+
+  const live = await sync.call('preview', { capture: input });
+  assert.equal('statements' in live.backup, false);
+  verifyCheckpoint(live.backup, input, sync.anchor, live.state);
+  await sync.call('failure', { attemptId: live.attemptId, stage: 'checkpoint' });
+
+  const reviewed = capture();
+  const preview = await sync.call('preview', { capture: reviewed, statementCosts: true });
+  assert.deepEqual(
+    preview.backup.statements.map((s: { avgCostNative: number }) => s.avgCostNative),
+    [41.5]
+  );
+  verifyCheckpoint(preview.backup, reviewed, sync.anchor, preview.state);
+  const tampered = structuredClone(preview.backup);
+  tampered.statements[0].avgCostNative = 1;
+  assert.throws(
+    () => verifyCheckpoint(tampered, reviewed, sync.anchor, preview.state),
+    /statement cost does not apply/
+  );
+  // A Flex read saves a newer report while this sync waits to apply.
+  await prisma.brokerStatementCost.create({ data: report(40, 4 * 3_600_000, new Date()) });
+  await sync.call('apply', {
+    attemptId: preview.attemptId,
+    checkpointHash: hashIbkrDevice(preview.backup),
+  });
+  const stock = await prisma.position.findUniqueOrThrow({ where: { id: `${sync.id}-stock` } });
+  assert.equal(stock.avgCostNative, 41.5);
+  const notes = await prisma.positionCostChange.findMany({ where: { userId: sync.id } });
+  assert.deepEqual(
+    notes.map((n) => [n.source, n.previousAvgCostNative, n.avgCostNative]),
+    [['statement', null, 41.5]]
+  );
+  const readback = await sync.call('readback', { attemptId: preview.attemptId });
+  verifyReadback(readback, preview.backup, reviewed.second.capturedAt);
+  const completed = await sync.call('complete', {
+    attemptId: preview.attemptId,
+    readbackHash: hashIbkrDevice(readback),
+  });
+  assert.equal(completed.verified, true);
+}
+
 async function scenario(label: string, connectorFingerprint?: string) {
   const id = `${owner}-${label}`;
   const anchor = `${id}-cash`;
@@ -1395,12 +1461,13 @@ try {
   assert.equal((await badReadback.call('status')).blocked, true);
   assert.equal((await listIbkrDevices(badReadback.id, badReadback.anchor))[0].lastVerifiedAt, null);
 
+  await verifyStatementCosts();
   await verifyIndependentOwners();
   await verifyPermitMigration();
   await verifyHelperPermits();
 
   process.stdout.write(
-    'IBKR device: signatures, signed anchor enrollment, owner revocation after anchor changes, concurrent replay/enrollment/apply, atomic rollback, revocation races, durable blocking, independent verification, FX-only quiet status and ledger/history preservation verified.\n'
+    'IBKR device: signatures, signed anchor enrollment, owner revocation after anchor changes, concurrent replay/enrollment/apply, atomic rollback, revocation races, durable blocking, independent verification, statement costs through the Mac check, FX-only quiet status and ledger/history preservation verified.\n'
   );
 } finally {
   await prisma.ibkrHelperPermit.deleteMany({ where: { userId: { startsWith: owner } } });

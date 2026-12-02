@@ -31,6 +31,8 @@ model User {
   portfolioGroupOrders PortfolioGroupOrder[]
   brokerCredentials BrokerCredential[]
   brokerComparisons BrokerComparison[]
+  brokerStatementCosts BrokerStatementCost[]
+  positionCostChanges PositionCostChange[]
 }
 
 // One broker-limited, read-only credential per user and connector. Only
@@ -87,6 +89,49 @@ model BrokerComparison {
 
   // Also serves every read: each lists or prunes by user, connector and flexAsOf.
   @@unique([userId, connector, flexAsOf, codexRunId])
+}
+
+// The latest IBKR Flex statement's average cost for each contract. Each Flex read replaces
+// all of a user's rows. The IBKR sync takes a holding's cost from here while the holding
+// has not traded since the statement. Disconnecting Flex deletes the rows.
+model BrokerStatementCost {
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // 'ibkr-flex'
+  connector     String
+  // The IBKR conid. Matches Position.ibkrContractId.
+  instrumentId  Int
+  currency      String
+  quantity      Float
+  avgCostNative Float
+  // The statement's close
+  asOf          DateTime
+  // When FolioBuddy saved this report. A sync uses only a report saved before its capture.
+  savedAt       DateTime @default(now())
+
+  @@id([userId, connector, asOf, instrumentId])
+}
+
+// A note each time an IBKR sync or restore changes a holding's native average cost.
+model PositionCostChange {
+  id                    String    @id @default(cuid())
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  positionId            String
+  position              Position  @relation(fields: [positionId], references: [id], onDelete: Cascade)
+  currency              String
+  previousAvgCostNative Float?
+  avgCostNative         Float?
+  // 'statement' | 'live' | 'restore'
+  source                String
+  // The statement's close, for source 'statement'
+  statementAsOf         DateTime?
+  // The IbkrSyncRun that made or undid the change. No relation: a note outlives its run.
+  syncRunId             String
+  createdAt             DateTime  @default(now())
+
+  @@index([positionId, createdAt])
+  @@index([userId])
 }
 
 model PortfolioGroupOrder {
@@ -184,6 +229,7 @@ model Position {
   unrealizedPnLPct Float?
   history          PositionHistory[]
   ibkrSyncDevices  IbkrSyncDevice[]
+  costChanges      PositionCostChange[]
 
   @@index([userId])
   @@index([assetId])

@@ -13,6 +13,7 @@ import {
 import { flexJobQueue, type FlexJobQueue } from './flexJobQueue.js';
 import { ibkrCaptureSnapshot } from './ibkrCodex.js';
 import type { BrokerSnapshot } from './snapshot.js';
+import { saveStatementCosts } from './statementCosts.js';
 import {
   compareFlexWithCodex,
   type ComparisonResult,
@@ -21,8 +22,9 @@ import {
 
 /**
  * Phase 2 step 3: each Flex check compares its report with the Codex sync closest to it,
- * and stores the result. Nothing here writes to positions. Details hold the differing
- * symbols, quantities and cash, so they never go to a log.
+ * and stores the result. It also saves the report's statement costs, which the next IBKR
+ * sync uses (statementCosts.ts). Nothing here writes to positions. Details hold the
+ * differing symbols, quantities and cash, so they never go to a log.
  */
 
 /** A Codex sync further than this from the Flex close would compare too little. */
@@ -141,11 +143,20 @@ export async function recordFlexComparison(
 
 /**
  * One Flex check: fetches the report, records the connection result and, on success,
- * stores a comparison. Run it only through the Flex job queue.
+ * saves its statement costs and stores a comparison. Run it only through the Flex job queue.
  */
 export async function checkIbkrFlex(userId: string, keyring: BrokerKeyring): Promise<void> {
   const fetched = await fetchStoredIbkrFlexSnapshot(userId, keyring);
   if (!fetched || !('snapshot' in fetched)) return;
+  try {
+    const result = await saveStatementCosts(userId, fetched.snapshot, fetched.connectedAt);
+    logger.info('IBKR Flex statement costs', { result });
+  } catch (error) {
+    // The class name only: a message could name a holding.
+    logger.error('IBKR Flex statement costs failed', {
+      name: error instanceof Error ? error.name : typeof error,
+    });
+  }
   try {
     const result = await recordFlexComparison(userId, fetched.snapshot, fetched.connectedAt);
     logger.info('IBKR Flex comparison', { result });

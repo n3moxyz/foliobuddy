@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   userIds: vi.fn(),
   failRuns: null as Error | null,
   disconnected: false,
+  saveCosts: vi.fn(),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -114,6 +115,7 @@ vi.mock('../lib/prisma.js', () => ({
   },
 }));
 vi.mock('../lib/logger.js', () => ({ logger: mocks.logger }));
+vi.mock('../services/brokers/statementCosts.js', () => ({ saveStatementCosts: mocks.saveCosts }));
 vi.mock('../services/brokers/credentialStore.js', () => ({
   IBKR_FLEX: 'ibkr-flex',
   fetchStoredIbkrFlexSnapshot: mocks.fetch,
@@ -195,6 +197,7 @@ beforeEach(() => {
   mocks.failRuns = null;
   mocks.disconnected = false;
   vi.clearAllMocks();
+  mocks.saveCosts.mockResolvedValue('saved');
 });
 
 describe('recordFlexComparison', () => {
@@ -311,10 +314,31 @@ describe('checkIbkrFlex', () => {
       snapshot: flexSnapshot(),
       connectedAt: CONNECTED,
     });
+    expect(mocks.saveCosts).not.toHaveBeenCalled();
     await checkIbkrFlex(ALICE, KEYRING);
     expect(mocks.fetch).toHaveBeenLastCalledWith(ALICE, KEYRING);
+    expect(mocks.saveCosts).toHaveBeenCalledWith(ALICE, flexSnapshot(), CONNECTED);
     expect(db.rows).toHaveLength(1);
+    expect(mocks.logger.info).toHaveBeenCalledWith('IBKR Flex statement costs', {
+      result: 'saved',
+    });
     expect(mocks.logger.info).toHaveBeenCalledWith('IBKR Flex comparison', { result: 'match' });
+  });
+
+  it('still compares when saving statement costs fails, and logs only the error class', async () => {
+    db.runs = [run('run-close', CLOSE_SYNC)];
+    mocks.saveCosts.mockRejectedValueOnce(new TypeError('SYNA 10 shares at 50'));
+    mocks.fetch.mockResolvedValueOnce({
+      result: 'ok',
+      snapshot: flexSnapshot(),
+      connectedAt: CONNECTED,
+    });
+    await expect(checkIbkrFlex(ALICE, KEYRING)).resolves.toBeUndefined();
+    expect(mocks.logger.error).toHaveBeenCalledWith('IBKR Flex statement costs failed', {
+      name: 'TypeError',
+    });
+    expect(JSON.stringify(mocks.logger.error.mock.calls)).not.toMatch(/SYNA|50/);
+    expect(db.rows).toHaveLength(1);
   });
 
   it('logs only the error class when a comparison fails, and never throws', async () => {

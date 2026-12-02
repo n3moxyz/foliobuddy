@@ -260,17 +260,20 @@ describe('compareFlexWithCodex', () => {
     expect(compareFlexWithCodex(flex, codex).result).toBe('match');
   });
 
-  it('accepts average costs within 0.1% and flags a wider gap', () => {
+  it('accepts average costs within 0.1% and lists a wider gap as explained', () => {
     const near = snapshot('ibkr-flex', {
       holdings: [holding(101, 'SYNA', 'USD', 10, 50.04), baseHoldings()[1]],
     });
     expect(compareFlexWithCodex(near, snapshot('ibkr-codex')).result).toBe('match');
+    // A capital repayment lowers the statement cost only. FolioBuddy uses the statement.
     const far = snapshot('ibkr-flex', {
-      holdings: [holding(101, 'SYNA', 'USD', 10, 50.1), baseHoldings()[1]],
+      holdings: [holding(101, 'SYNA', 'USD', 10, 48), baseHoldings()[1]],
     });
-    expect(compareFlexWithCodex(far, snapshot('ibkr-codex')).holdings).toEqual([
-      expect.objectContaining({ field: 'avgCost', explained: false }),
+    const result = compareFlexWithCodex(far, snapshot('ibkr-codex'));
+    expect(result.holdings).toEqual([
+      expect.objectContaining({ field: 'avgCost', flex: 48, codex: 50, explained: true }),
     ]);
+    expect(result).toMatchObject({ result: 'explained', counts: { unexplained: 0 } });
   });
 
   it('flags a contract whose ticker or currency differs between the reads', () => {

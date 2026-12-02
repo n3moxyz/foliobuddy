@@ -13,6 +13,11 @@ import {
 } from './ibkrCapture.js';
 import { ibkrCaptureSnapshot } from './brokers/ibkrCodex.js';
 import type { BrokerSnapshot } from './brokers/snapshot.js';
+import {
+  applicableStatementCost,
+  statementCostsFor,
+  type StatementCost,
+} from './brokers/statementCosts.js';
 
 export type IbkrTransaction = Omit<
   typeof prisma,
@@ -171,13 +176,20 @@ function brokerCashSnapshot(snapshot: BrokerSnapshot): IbkrCashSnapshot {
   return { capturedAt: snapshot.asOf, source: 'ibkr', ...snapshot.cash };
 }
 
+/**
+ * Patches for a live IBKR snapshot. A holding takes its cost from the saved IBKR statement
+ * while it has not traded since the statement (statementCosts.ts), else from the live
+ * average. `fromStatement` maps each position that took a statement cost to that statement.
+ */
 function syncPatches(
   rows: Row[],
   cashId: string,
   snapshot: BrokerSnapshot,
-  cash: IbkrCashSnapshot
+  cash: IbkrCashSnapshot,
+  statements: Map<number, StatementCost>
 ) {
   const anchor = cashRow(rows, cashId);
+  const fromStatement = new Map<string, StatementCost>();
   const securities = rows.filter((p) => ['EQUITY', 'ETF'].includes(p.asset.category));
   requireIbkr(
     rows.every((p) => p.id === anchor.id || securities.includes(p)),
@@ -219,11 +231,17 @@ function syncPatches(
       `${symbol}: native cost currency is not supported`
     );
     matched.add(row.id);
+    const statement = applicableStatementCost(
+      statements.get(holding.instrumentId),
+      holding,
+      snapshot
+    );
+    if (statement) fromStatement.set(row.id, statement);
     patches.push({
       id: row.id,
       quantity: holding.quantity,
       avgCostUsd: row.avgCostUsd,
-      avgCostNative: holding.avgCostNative,
+      avgCostNative: statement?.avgCostNative ?? holding.avgCostNative,
       costCurrency: holding.currency,
       ibkrContractId: holding.instrumentId,
       ibkrSyncedAt: syncedAt,
@@ -267,7 +285,39 @@ function syncPatches(
       ibkrCash: null,
     });
   }
-  return [...patches, cashPatch(anchor, cash)];
+  return { patches: [...patches, cashPatch(anchor, cash)], fromStatement };
+}
+
+type CostSource = 'statement' | 'live' | 'restore';
+const sameCost = (a: number | null, b: number | null) => a?.toPrecision(15) === b?.toPrecision(15);
+
+/** Saves one note for each holding whose native average cost a run changed or undid. */
+async function noteCostChanges(
+  tx: Tx,
+  userId: string,
+  syncRunId: string,
+  changes: Array<{
+    positionId: string;
+    currency: string;
+    previous: number | null;
+    next: number | null;
+    source: CostSource;
+    statementAsOf?: Date;
+  }>
+) {
+  const data = changes
+    .filter((change) => !sameCost(change.previous, change.next))
+    .map((change) => ({
+      userId,
+      positionId: change.positionId,
+      currency: change.currency,
+      previousAvgCostNative: change.previous,
+      avgCostNative: change.next,
+      source: change.source,
+      statementAsOf: change.statementAsOf ?? null,
+      syncRunId,
+    }));
+  if (data.length) await tx.positionCostChange.createMany({ data });
 }
 
 export const manualIbkrCashSchema = z.object({
@@ -330,7 +380,25 @@ export type IbkrReconcileOptions = {
   cashPositionId: string;
   input: unknown;
   expectedState?: string;
+  /**
+   * The caller's Mac check accepts saved IBKR statement costs. Older Mac workers and helpers
+   * require IBKR's live average, so the sync uses statements only when this is set.
+   */
+  statementCosts?: boolean;
 };
+
+/** The statements a sync used, so the Mac check can verify each statement cost. */
+function statementEvidence(used: Iterable<StatementCost>) {
+  return [...used]
+    .map((s) => ({
+      instrumentId: s.instrumentId,
+      currency: s.currency,
+      quantity: s.quantity,
+      avgCostNative: s.avgCostNative,
+      asOf: s.asOf.toISOString(),
+    }))
+    .sort((a, b) => a.instrumentId - b.instrumentId);
+}
 
 export async function reconcileIbkr(userId: string, options: IbkrReconcileOptions) {
   return navTransaction((tx) => reconcileIbkrInTransaction(tx, userId, options));
@@ -380,9 +448,17 @@ export async function reconcileIbkrInTransaction(
     }
   }
   const cash = snapshot ? brokerCashSnapshot(snapshot) : await manualCash(tx, source);
-  const patches = snapshot
-    ? syncPatches(rows, options.cashPositionId, snapshot, cash)
-    : [cashPatch(cashRow(rows, options.cashPositionId), cash)];
+  // A statement saved after this capture started never changes it (statementCosts.ts).
+  const statements =
+    snapshot && options.statementCosts
+      ? await statementCostsFor(tx, userId, new Date(snapshot.readStartedAt))
+      : new Map<number, StatementCost>();
+  const { patches, fromStatement } = snapshot
+    ? syncPatches(rows, options.cashPositionId, snapshot, cash, statements)
+    : {
+        patches: [cashPatch(cashRow(rows, options.cashPositionId), cash)],
+        fromStatement: new Map<string, StatementCost>(),
+      };
   const after = before.map((p) =>
     afterCheckpoint(
       p,
@@ -410,7 +486,14 @@ export async function reconcileIbkrInTransaction(
       recordedAvgCostUsd: old.avgCostUsd,
     };
   });
-  const backup = { version: 1, captureHash, before, after, source };
+  const backup = {
+    version: 1,
+    captureHash,
+    before,
+    after,
+    source,
+    ...(options.statementCosts && { statements: statementEvidence(fromStatement.values()) }),
+  };
   const financial = (list: Checkpoint[]) =>
     list.map(({ ibkrSyncedAt: _time, ibkrCash, quantity, avgCostNative, ...p }) => ({
       ...p,
@@ -457,6 +540,25 @@ export async function reconcileIbkrInTransaction(
       after: json(readback),
     },
   });
+  await noteCostChanges(
+    tx,
+    userId,
+    run.id,
+    patches.flatMap((patch) => {
+      const old = rows.find((p) => p.id === patch.id)!;
+      if (isIbkrCash(old)) return [];
+      return [
+        {
+          positionId: patch.id,
+          currency: patch.costCurrency ?? old.asset.nativeCurrency,
+          previous: old.avgCostNative,
+          next: patch.avgCostNative,
+          source: fromStatement.has(patch.id) ? ('statement' as const) : ('live' as const),
+          statementAsOf: fromStatement.get(patch.id)?.asOf,
+        },
+      ];
+    })
+  );
   return {
     applied: true,
     unchanged,
@@ -511,6 +613,24 @@ export async function restoreIbkrInTransaction(
     requireIbkr(
       hash((await rowsFor(tx, userId)).map(checkpoint)) === hash(before),
       'IBKR restoration readback differs'
+    );
+    await noteCostChanges(
+      tx,
+      userId,
+      run.id,
+      before.flatMap((saved) => {
+        const current = rows.find((p) => p.id === saved.id)!;
+        if (isIbkrCash(current)) return [];
+        return [
+          {
+            positionId: saved.id,
+            currency: saved.costCurrency ?? current.costCurrency ?? saved.asset.nativeCurrency,
+            previous: current.avgCostNative,
+            next: saved.avgCostNative,
+            source: 'restore' as const,
+          },
+        ];
+      })
     );
     await tx.ibkrSyncRun.update({
       where: { id: run.id, userId },

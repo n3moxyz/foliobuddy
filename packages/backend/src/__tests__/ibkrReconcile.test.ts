@@ -13,7 +13,8 @@ vi.mock('../lib/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-const { reconcileIbkrInTransaction } = await import('../services/ibkrSyncService.js');
+const { reconcileIbkrInTransaction, restoreIbkrInTransaction } =
+  await import('../services/ibkrSyncService.js');
 
 const NOW = new Date('2026-11-20T03:00:00.000Z');
 const USER = 'user-1';
@@ -108,7 +109,17 @@ function bystanders() {
   ];
 }
 
-function fakeTx(positions: FakeRow[], runs: FakeRun[] = []) {
+// The statement queries statementCostsFor makes: one user's reports saved by a time.
+const savedBy = (where: any) => (row: FakeRow) =>
+  row.userId === where.userId &&
+  row.connector === where.connector &&
+  row.savedAt.getTime() <= where.savedAt.lte.getTime() &&
+  (!where.asOf || row.asOf.getTime() === where.asOf.getTime());
+const statementCost = ({ userId: _u, connector: _c, savedAt: _s, ...cost }: FakeRow) =>
+  structuredClone(cost);
+
+function fakeTx(positions: FakeRow[], runs: FakeRun[] = [], statements: FakeRow[] = []) {
+  const costChanges: FakeRow[] = [];
   const matches = (p: FakeRow, where: FakeRow) =>
     p.userId === where.userId &&
     p.storageType === where.storageType &&
@@ -117,7 +128,34 @@ function fakeTx(positions: FakeRow[], runs: FakeRun[] = []) {
   return {
     positions,
     runs,
+    costChanges,
+    brokerStatementCost: {
+      findFirst: vi.fn(async ({ where }: any) => {
+        const [newest] = statements
+          .filter(savedBy(where))
+          .sort((a, b) => b.asOf.getTime() - a.asOf.getTime());
+        return newest ? statementCost(newest) : null;
+      }),
+      findMany: vi.fn(async ({ where }: any) =>
+        statements.filter(savedBy(where)).map(statementCost)
+      ),
+    },
+    positionCostChange: {
+      createMany: vi.fn(async ({ data }: any) => {
+        costChanges.push(...structuredClone(data));
+        return { count: data.length };
+      }),
+    },
     ibkrSyncRun: {
+      findFirst: vi.fn(
+        async ({ where }: any) =>
+          runs.find((r) => r.id === where.id && r.userId === where.userId) ?? null
+      ),
+      update: vi.fn(async ({ where, data }: any) => {
+        const run = runs.find((r) => r.id === where.id && r.userId === where.userId);
+        Object.assign(run!, data);
+        return run;
+      }),
       findUnique: vi.fn(async ({ where }: any) => {
         const key = where.userId_captureHash;
         return (
@@ -318,5 +356,179 @@ describe('IBKR reconciliation (characterization)', () => {
         input: fictionalIbkrCapture(NOW),
       })
     ).rejects.toThrow('A newer IBKR sync or cash edit was saved after this capture started');
+  });
+});
+
+describe('IBKR statement costs', () => {
+  const HOUR = 3600000;
+  const statement = (overrides: FakeRow = {}) => ({
+    userId: USER,
+    connector: 'ibkr-flex',
+    instrumentId: 101,
+    currency: 'USD',
+    quantity: 20,
+    avgCostNative: 39.5,
+    asOf: new Date(NOW.getTime() - 20 * HOUR),
+    savedAt: new Date(NOW.getTime() - HOUR),
+    ...overrides,
+  });
+  const buy = (hoursAgo: number) => ({
+    id: `buy-${hoursAgo}`,
+    symbol: 'TEST',
+    currency: 'USD',
+    side: 'BUY' as const,
+    quantity: 10,
+    date: new Date(NOW.getTime() - hoursAgo * HOUR).toISOString(),
+  });
+  const note = (overrides: FakeRow) => ({
+    userId: USER,
+    positionId: 'test',
+    currency: 'USD',
+    previousAvgCostNative: 40,
+    statementAsOf: null,
+    syncRunId: 'run-1',
+    ...overrides,
+  });
+
+  async function sync(
+    tx: ReturnType<typeof fakeTx>,
+    input: unknown = fictionalIbkrCapture(NOW),
+    statementCosts = true
+  ) {
+    const options = { kind: 'sync' as const, cashPositionId: 'cash', input, statementCosts };
+    const preview = await reconcileIbkrInTransaction(tx as any, USER, options);
+    expect(tx.costChanges).toEqual([]);
+    return reconcileIbkrInTransaction(tx as any, USER, {
+      ...options,
+      expectedState: preview.state,
+    });
+  }
+
+  it('takes the statement cost while the holding has not traded since, and notes it', async () => {
+    const positions = [ibkrCashRow(), linkedStock(), ...bystanders()];
+    const tx = fakeTx(
+      positions,
+      [],
+      [statement(), statement({ userId: 'user-2', avgCostNative: 1 })]
+    );
+    const result = await sync(tx);
+    expect(result.review[0]).toMatchObject({ id: 'test', quantity: 20, avgCostNative: 39.5 });
+    expect(positions.find((p) => p.id === 'test')).toMatchObject({ avgCostNative: 39.5 });
+    expect(tx.costChanges).toEqual([
+      note({ avgCostNative: 39.5, source: 'statement', statementAsOf: statement().asOf }),
+    ]);
+  });
+
+  it('lists the statements it used, so the Mac check can verify them', async () => {
+    const tx = fakeTx([ibkrCashRow(), linkedStock()], [], [statement()]);
+    const preview = await reconcileIbkrInTransaction(tx as any, USER, {
+      kind: 'sync',
+      cashPositionId: 'cash',
+      input: fictionalIbkrCapture(NOW),
+      statementCosts: true,
+    });
+    expect((preview.backup as { statements?: unknown }).statements).toEqual([
+      {
+        instrumentId: 101,
+        currency: 'USD',
+        quantity: 20,
+        avgCostNative: 39.5,
+        asOf: statement().asOf.toISOString(),
+      },
+    ]);
+  });
+
+  it('keeps the live average for a Mac check that does not accept statement costs', async () => {
+    const tx = fakeTx([ibkrCashRow(), linkedStock()], [], [statement()]);
+    const options = {
+      kind: 'sync' as const,
+      cashPositionId: 'cash',
+      input: fictionalIbkrCapture(NOW),
+    };
+    const preview = await reconcileIbkrInTransaction(tx as any, USER, options);
+    expect(preview.backup).not.toHaveProperty('statements');
+    await sync(tx, fictionalIbkrCapture(NOW), false);
+    expect(tx.costChanges).toEqual([note({ avgCostNative: 41.125, source: 'live' })]);
+  });
+
+  it('uses only a report saved before the capture started', async () => {
+    const later = statement({
+      asOf: new Date(NOW.getTime() - 4 * HOUR),
+      avgCostNative: 38,
+      savedAt: new Date(NOW.getTime() + 60000),
+    });
+    const tx = fakeTx([ibkrCashRow(), linkedStock()], [], [statement(), later]);
+    await sync(tx);
+    expect(tx.costChanges).toEqual([
+      note({ avgCostNative: 39.5, source: 'statement', statementAsOf: statement().asOf }),
+    ]);
+  });
+
+  it('applies as previewed when a report is saved between preview and apply', async () => {
+    const statements = [statement()];
+    const positions = [ibkrCashRow(), linkedStock()];
+    const tx = fakeTx(positions, [], statements);
+    const options = {
+      kind: 'sync' as const,
+      cashPositionId: 'cash',
+      input: fictionalIbkrCapture(NOW),
+      statementCosts: true,
+    };
+    const preview = await reconcileIbkrInTransaction(tx as any, USER, options);
+    statements.push(
+      statement({
+        asOf: new Date(NOW.getTime() - 4 * HOUR),
+        avgCostNative: 38,
+        savedAt: new Date(NOW.getTime() + 60000),
+      })
+    );
+    await reconcileIbkrInTransaction(tx as any, USER, {
+      ...options,
+      expectedState: preview.state,
+    });
+    expect(positions.find((p) => p.id === 'test')).toMatchObject({ avgCostNative: 39.5 });
+  });
+
+  it('keeps the live average when the quantity differs from the statement', async () => {
+    const tx = fakeTx([ibkrCashRow(), linkedStock()], [], [statement({ quantity: 10 })]);
+    await sync(tx);
+    expect(tx.costChanges).toEqual([note({ avgCostNative: 41.125, source: 'live' })]);
+  });
+
+  it('counts a trade in the last 5 hours before the close as after it', async () => {
+    const close = statement({ asOf: new Date(NOW.getTime() - 3 * HOUR) });
+    const late = fakeTx([ibkrCashRow(), linkedStock()], [], [close]);
+    await sync(late, { ...fictionalIbkrCapture(NOW), executions: [buy(6)] });
+    expect(late.costChanges).toEqual([note({ avgCostNative: 41.125, source: 'live' })]);
+
+    const earlier = fakeTx([ibkrCashRow(), linkedStock()], [], [close]);
+    await sync(earlier, { ...fictionalIbkrCapture(NOW), executions: [buy(9)] });
+    expect(earlier.costChanges).toEqual([
+      note({ avgCostNative: 39.5, source: 'statement', statementAsOf: close.asOf }),
+    ]);
+  });
+
+  it('keeps the live average when trade history starts after the statement', async () => {
+    const tx = fakeTx([ibkrCashRow(), linkedStock()], [], [statement()]);
+    const executionsFrom = new Date(NOW.getTime() - 10 * HOUR).toISOString();
+    await sync(tx, { ...fictionalIbkrCapture(NOW), executionsFrom });
+    expect(tx.costChanges).toEqual([note({ avgCostNative: 41.125, source: 'live' })]);
+  });
+
+  it('notes nothing when the cost stays the same', async () => {
+    const tx = fakeTx([ibkrCashRow(), linkedStock({ avgCostNative: 39.5 })], [], [statement()]);
+    await sync(tx);
+    expect(tx.costChanges).toEqual([]);
+  });
+
+  it('notes the cost a restore puts back', async () => {
+    const positions = [ibkrCashRow(), linkedStock()];
+    const tx = fakeTx(positions, [], [statement()]);
+    await sync(tx);
+    await restoreIbkrInTransaction(tx as any, USER, 'run-1', true);
+    expect(positions.find((p) => p.id === 'test')).toMatchObject({ avgCostNative: 40 });
+    expect(tx.costChanges[1]).toEqual(
+      note({ previousAvgCostNative: 39.5, avgCostNative: 40, source: 'restore' })
+    );
   });
 });

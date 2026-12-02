@@ -212,6 +212,82 @@ test('checkpoint refuses ownership, ledger/history, source and state mismatches'
   }
 });
 
+test('checkpoint accepts a saved statement cost only where its own reads allow it', () => {
+  const HOUR = 3600000;
+  const close = (capture) => Date.parse(capture.first.capturedAt) - 20 * HOUR;
+  const trade = (capture, hoursAfterClose, symbol = 'TEST', currency = 'USD') => ({
+    id: `trade-${hoursAfterClose}`,
+    symbol,
+    currency,
+    side: 'BUY',
+    quantity: 1,
+    date: new Date(close(capture) + hoursAfterClose * HOUR).toISOString(),
+  });
+  // A sync whose stock takes cost 73.5 from a statement, against a live average of 75.
+  function sync({ change = () => {}, statement = {}, cost = 73.5, evidence = true } = {}) {
+    const capture = fixtureCapture();
+    change(capture);
+    const { backup } = fixtureCheckpoint(capture);
+    if (evidence)
+      backup.statements = [
+        {
+          instrumentId: 777,
+          currency: 'USD',
+          quantity: 10,
+          avgCostNative: 73.5,
+          asOf: new Date(close(capture)).toISOString(),
+          ...statement,
+        },
+      ];
+    backup.after[1].avgCostNative = cost;
+    return () =>
+      verifyCheckpoint(
+        backup,
+        capture,
+        'cash',
+        hash({ before: backup.before, after: backup.after })
+      );
+  }
+  assert.equal(sync()().owner, 'fictional-owner');
+  // Trades in other stocks or currencies, or before the close's 5-hour margin, do not matter.
+  sync({
+    change: (c) => {
+      c.executions = [trade(c, 2, 'OTHER'), trade(c, 2, 'TEST', 'SGD'), trade(c, -6)];
+    },
+  })();
+  for (const [label, options, error] of [
+    ['live cost with statement evidence', { cost: 75 }, /statement cost does not apply/],
+    ['statement cost without evidence', { evidence: false }, /differs from IBKR/],
+    ['evidence for another cost', { statement: { avgCostNative: 70 } }, /does not apply/],
+    ['another quantity', { statement: { quantity: 9 } }, /does not apply/],
+    ['another currency', { statement: { currency: 'SGD' } }, /does not apply/],
+    [
+      'a trade since the close',
+      { change: (c) => (c.executions = [trade(c, 2)]) },
+      /does not apply/,
+    ],
+    [
+      'a late fill before the close',
+      { change: (c) => (c.executions = [trade(c, -4)]) },
+      /does not apply/,
+    ],
+    [
+      'a trade list starting after the close',
+      { change: (c) => (c.executionsFrom = new Date(close(c) + HOUR).toISOString()) },
+      /does not apply/,
+    ],
+    ['a contract IBKR does not hold', { statement: { instrumentId: 999 } }, /does not hold/],
+    ['malformed evidence', { statement: { quantity: 'ten' } }, /evidence is invalid/],
+  ]) {
+    assert.throws(sync(options), error, label);
+  }
+  assert.throws(
+    sync({ statement: { asOf: new Date(Date.now() + HOUR).toISOString() } }),
+    /does not apply/,
+    'a close after the capture'
+  );
+});
+
 test('shorter trade history cannot certify a close across an uncovered interval', () => {
   const capture = fixtureCapture();
   const start = Date.parse(capture.first.capturedAt) - 10000;
@@ -510,6 +586,8 @@ test('HTTP helper binds pairing and every operation to fresh owner permits, with
     const replay = await prepared('capture');
     const started = await (await post('capture', replay)).json();
     assert.equal(started.jobId.length, 43);
+    // The browser asks for statement costs only when the helper verifies them.
+    assert.equal(started.statementCosts, true);
     assert.equal(captures, 1);
     assert.equal((await post('capture', replay)).status, 409);
     assert.equal((await authorized('verify', { jobId: started.jobId, readback: {} })).status, 409);

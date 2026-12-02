@@ -38,7 +38,14 @@ const maxDeviceGrants = 50;
 const operationSchemas = {
   status: z.object({}).strict(),
   claim: z.object({}).strict(),
-  preview: z.object({ capture: z.unknown(), requestId: requestId.optional() }).strict(),
+  preview: z
+    .object({
+      capture: z.unknown(),
+      requestId: requestId.optional(),
+      // An updated worker accepts saved IBKR statement costs (ibkrSyncService.ts).
+      statementCosts: z.literal(true).optional(),
+    })
+    .strict(),
   apply: z.object({ attemptId, checkpointHash: digest }).strict(),
   readback: z.object({ attemptId }).strict(),
   complete: z.object({ attemptId, readbackHash: digest }).strict(),
@@ -278,6 +285,7 @@ function exactEvidence(attempt: IbkrSyncAttempt, identity: Identity) {
       before: z.array(z.unknown()).max(101),
       after: z.array(z.unknown()).max(101),
       source: z.unknown(),
+      statements: z.array(z.unknown()).max(101).optional(),
     })
     .strict()
     .parse(JSON.parse(attempt.backupText));
@@ -487,7 +495,11 @@ export async function ibkrDeviceRequest(request: {
           })) < 12,
           'Too many IBKR sync attempts today; owner review is required'
         );
-        const { capture: captureRaw, requestId } = operationSchemas.preview.parse(payload);
+        const {
+          capture: captureRaw,
+          requestId,
+          statementCosts,
+        } = operationSchemas.preview.parse(payload);
         if (requestId) await requireClaimedIbkrSyncRequest(tx, device.id, requestId);
         const { capture } = validateIbkrCapture(captureRaw);
         requireIbkr(
@@ -498,6 +510,7 @@ export async function ibkrDeviceRequest(request: {
           kind: 'sync',
           cashPositionId: device.cashPositionId,
           input: capture,
+          statementCosts,
         });
         requireIbkr(
           !preview.applied && preview.state,
@@ -553,6 +566,8 @@ export async function ibkrDeviceRequest(request: {
           cashPositionId: device.cashPositionId,
           input: exact.capture,
           expectedState: attempt.state,
+          // Apply exactly as previewed: statement costs only if the preview used them.
+          statementCosts: exact.backup.statements !== undefined,
         });
         requireIbkr(result.applied && result.runId, 'IBKR apply did not produce a saved run');
         await tx.ibkrSyncAttempt.update({

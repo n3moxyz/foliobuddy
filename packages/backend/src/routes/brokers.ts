@@ -17,6 +17,7 @@ import {
 } from '../services/brokers/flexComparison.js';
 import { flexJobQueue } from '../services/brokers/flexJobQueue.js';
 import { ibkrFlexCredentialSchema } from '../services/brokers/ibkrFlex.js';
+import { deleteStatementCosts } from '../services/brokers/statementCosts.js';
 
 /**
  * Read-only broker connections. Mounted only after Clerk `ensureUser`, so the agent API key
@@ -150,8 +151,9 @@ router.delete(
   handle(async (req, res) => {
     requireKeyring();
     await deleteIbkrFlexCredential(req.userId!);
-    // A new connection may read another account, so its check starts from nothing.
-    await deleteFlexComparisons(req.userId!);
+    // A new connection may read another account, so its check starts from nothing. Without
+    // statement costs, the IBKR sync goes back to IBKR's live average cost.
+    await Promise.all([deleteFlexComparisons(req.userId!), deleteStatementCosts(req.userId!)]);
     res.status(204).end();
   })
 );
