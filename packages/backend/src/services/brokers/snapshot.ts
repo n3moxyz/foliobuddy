@@ -65,6 +65,14 @@ export const brokerSnapshotSchema = z
     executions: z.array(executionSchema).max(2000),
     /** Start of complete execution coverage, when the broker gives less than the default. */
     executionsFrom: instant.optional(),
+    /**
+     * The last 4 characters of the broker account id, when the connector reads one. A saved
+     * credential binds to it, so a report from another account is refused.
+     */
+    accountRef: z
+      .string()
+      .regex(/^[A-Za-z0-9]{4}$/)
+      .optional(),
   })
   .superRefine((snapshot, ctx) => {
     const issue = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message });

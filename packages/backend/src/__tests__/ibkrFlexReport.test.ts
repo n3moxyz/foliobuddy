@@ -109,6 +109,8 @@ describe('ibkrFlexReportSnapshot', () => {
       ],
       // 00:00 EST on fromDate 2025-12-01.
       executionsFrom: '2025-12-01T05:00:00.000Z',
+      // Last 4 characters of the fictional account DU0000000. Never the whole id.
+      accountRef: '0000',
     });
   });
 

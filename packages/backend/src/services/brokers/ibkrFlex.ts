@@ -59,11 +59,12 @@ export const FLEX_FETCH_MESSAGES = {
   tooLarge: 'The IBKR Flex report is too large. Shorten the query period or remove sections.',
 } as const;
 
-const credentialSchema = z.object({
+/** The token and query ID shape. The credential store checks it before saving. */
+export const ibkrFlexCredentialSchema = z.object({
   token: z.string().regex(/^[A-Za-z0-9]{8,128}$/),
   queryId: z.string().regex(/^\d{1,20}$/),
 });
-export type IbkrFlexCredential = z.infer<typeof credentialSchema>;
+export type IbkrFlexCredential = z.infer<typeof ibkrFlexCredentialSchema>;
 
 interface Clock {
   now(): number;
@@ -278,9 +279,9 @@ export async function fetchIbkrFlexSnapshot(
   credential: IbkrFlexCredential,
   deps: Partial<IbkrFlexDeps> = {}
 ): Promise<BrokerSnapshot> {
-  const parsed = credentialSchema.safeParse(credential);
+  const parsed = ibkrFlexCredentialSchema.safeParse(credential);
   if (!parsed.success) {
-    const tokenOk = credentialSchema.shape.token.safeParse(credential?.token).success;
+    const tokenOk = ibkrFlexCredentialSchema.shape.token.safeParse(credential?.token).success;
     throw tokenOk
       ? new IbkrFlexError('query-invalid', FLEX_FETCH_MESSAGES.queryInvalid, 409)
       : new IbkrFlexError('token-invalid', FLEX_FETCH_MESSAGES.tokenInvalid, 409);
