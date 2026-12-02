@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.73.0
+
+- Compare each day's IBKR Flex report with the closest sync from your Mac, in Settings under IBKR Flex Connection. Each report shows whether the two reads match, differ only by trades made between them, or differ in ways to review. Nothing changes in your portfolio.
+
 ## v1.72.0
 
 - Connect a read-only IBKR Flex token in Settings. FolioBuddy checks that the token can read your IBKR account, links that account and shows when the token expires. It does not change your portfolio from IBKR Flex yet.
