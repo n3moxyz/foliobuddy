@@ -29,6 +29,39 @@ model User {
   ibkrSyncRuns     IbkrSyncRun[]
   ibkrSyncDevices  IbkrSyncDevice[]
   portfolioGroupOrders PortfolioGroupOrder[]
+  brokerCredentials BrokerCredential[]
+}
+
+// One broker-limited, read-only credential per user and connector. Only
+// services/brokers/credentialStore.ts reads or writes this table.
+// The token is AES-256-GCM ciphertext: a random 12-byte IV per value, and the
+// userId + connector bound in as associated data, so a ciphertext copied to
+// another row fails to decrypt. The key (BROKER_TOKEN_KEY) is never stored here.
+model BrokerCredential {
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // 'ibkr-flex'
+  connector      String
+  // The encrypted token followed by the 16-byte GCM auth tag.
+  ciphertext     Bytes
+  // 12 random bytes, new on every save.
+  iv             Bytes
+  // Which BROKER_TOKEN_KEY encrypted this row.
+  keyVersion     Int
+  // IBKR Flex query ID: not secret, and useless without the token.
+  queryId        String?
+  // Token expiry the user read from the broker.
+  expiresAt      DateTime?
+  tokenLast4     String
+  // Set by the first successful fetch. Reports from any other account are refused.
+  accountIdLast4 String?
+  // 'ok' or a fixed failure code, never broker text.
+  lastResult     String?
+  lastResultAt   DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@id([userId, connector])
 }
 
 model PortfolioGroupOrder {

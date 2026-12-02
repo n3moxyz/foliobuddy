@@ -73,5 +73,7 @@ export function applySandboxEnv(env: NodeJS.ProcessEnv, webOrigin: string): void
     ANTHROPIC_API_KEY: '',
     TWITTERAPI_IO_KEY: '',
     SENTRY_DSN: '',
+    // Broker connections stay off: the sandbox never reads or writes broker credentials.
+    BROKER_TOKEN_KEY: '',
   });
 }

@@ -144,6 +144,8 @@ describe('broker snapshot validation', () => {
         }))),
     ],
     ['a missing cash block', (s) => delete s.cash],
+    ['a whole account id', (s) => (s.accountRef = 'U1234567')],
+    ['an account ref with markup', (s) => (s.accountRef = '<b>1')],
   ];
 
   it.each(hostile)('rejects %s with a generic 422', (_label, mutate) => {
