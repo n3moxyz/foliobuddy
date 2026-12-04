@@ -367,7 +367,8 @@ export function createHelper({
           audit,
           phase: 'captured',
         };
-        send(200, { version: 2, jobId: id, capture });
+        // statementCosts: this helper verifies saved IBKR statement costs (audit.mjs).
+        send(200, { version: 2, jobId: id, capture, statementCosts: true });
       } catch (error) {
         active = null;
         send(503, { error: error.message });

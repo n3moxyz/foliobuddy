@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.74.0
+
+- Use IBKR's statement cost for each IBKR holding. The statement subtracts capital that a company paid back to its shareholders, which IBKR's live average price leaves in. A holding traded since the last statement keeps the live average until the next statement covers the trade. A statement cost within 0.1% of the live average is rounding, so the holding keeps the live average.
+- Note each change to an IBKR holding's average cost. Position details list the notes under Cost Changes, with the source of each cost.
+- To use statement costs, update the Mac that runs the daily IBKR sync. Until then, it keeps the live average.
+
 ## v1.73.0
 
 - Compare each day's IBKR Flex report with the closest sync from your Mac, in Settings under IBKR Flex Connection. Each report shows whether the two reads match, differ only by trades made between them, or differ in ways to review. Nothing changes in your portfolio.
@@ -66,12 +72,12 @@
 
 The [production deployment history](docs/DEPLOYMENT-HISTORY.md) records the reconstructed versions from v1.0.0 to v1.67.0.
 
-| Version | Change |
-| --- | --- |
-| v1.67.0 | Open a full position reduction from the row action |
+| Version | Change                                                |
+| ------- | ----------------------------------------------------- |
+| v1.67.0 | Open a full position reduction from the row action    |
 | v1.66.0 | Add an interactive net worth demo to the landing page |
-| v1.65.0 | Save editable position reduction presets per account |
-| v1.59.0 | Add daily IBKR sync on a Mac |
-| v1.47.0 | Add the portfolio News tab |
-| v1.15.0 | Add equities to Portfolio |
-| v1.0.0 | First recorded production deployment |
+| v1.65.0 | Save editable position reduction presets per account  |
+| v1.59.0 | Add daily IBKR sync on a Mac                          |
+| v1.47.0 | Add the portfolio News tab                            |
+| v1.15.0 | Add equities to Portfolio                             |
+| v1.0.0  | First recorded production deployment                  |

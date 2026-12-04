@@ -14,6 +14,7 @@ const { historyMock } = vi.hoisted(() => ({
 vi.mock('@/hooks/usePortfolio', () => ({
   useCancelPositionHistory: () => ({ mutateAsync: vi.fn() }),
   usePositionHistory: historyMock,
+  usePositionCostChanges: () => ({ data: [] }),
 }));
 vi.mock('../PositionForm', () => ({ PositionForm: () => null }));
 vi.mock('@/hooks/useMediaQuery', () => ({ useMediaQuery: vi.fn(() => false) }));

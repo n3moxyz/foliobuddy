@@ -1,0 +1,88 @@
+{
+  "about": "Synthetic cases for the statement cost rule. The server (packages/backend/src/services/brokers/statementCosts.ts) and the Mac check (audit.mjs) must give the same answer for each. Times are hours before the first IBKR read. The second read follows one minute later.",
+  "firstRead": "2026-12-03T22:00:00.000Z",
+  "holding": {
+    "instrumentId": 7,
+    "contract": "SYNO @OSE",
+    "yahooSymbol": "SYNO.OL",
+    "currency": "NOK",
+    "quantity": 1000,
+    "averagePrice": 8.5
+  },
+  "statement": {
+    "currency": "NOK",
+    "quantity": 1000,
+    "avgCostNative": 8.2,
+    "closeHoursBefore": 20
+  },
+  "cases": [
+    { "name": "untraded since the close", "applies": true },
+    {
+      "name": "a quantity within the tolerance",
+      "statement": { "quantity": 1000.0000001 },
+      "applies": true
+    },
+    { "name": "another currency", "statement": { "currency": "USD" }, "applies": false },
+    { "name": "another quantity", "statement": { "quantity": 999 }, "applies": false },
+    {
+      "name": "a close after the second read",
+      "statement": { "closeHoursBefore": -1 },
+      "applies": false
+    },
+    {
+      "name": "a cost within the rounding tolerance",
+      "statement": { "avgCostNative": 8.4995 },
+      "applies": false
+    },
+    {
+      "name": "a cost just past the rounding tolerance",
+      "statement": { "avgCostNative": 8.49 },
+      "applies": true
+    },
+    {
+      "name": "a trade list that starts at the close",
+      "executionsFromHoursBefore": 20,
+      "applies": true
+    },
+    {
+      "name": "a trade list that starts after the close",
+      "executionsFromHoursBefore": 19,
+      "applies": false
+    },
+    {
+      "name": "a close before the default 89-day trade list",
+      "statement": { "closeHoursBefore": 2160 },
+      "applies": false
+    },
+    {
+      "name": "a trade in this stock after the close",
+      "trades": [{ "symbol": "SYNO", "currency": "NOK", "hoursBefore": 2 }],
+      "applies": false
+    },
+    {
+      "name": "a trade in the 5 hours before the close",
+      "trades": [{ "symbol": "SYNO", "currency": "NOK", "hoursBefore": 23 }],
+      "applies": false
+    },
+    {
+      "name": "a trade before that margin",
+      "trades": [{ "symbol": "SYNO", "currency": "NOK", "hoursBefore": 26 }],
+      "applies": true
+    },
+    {
+      "name": "trades in other stocks or currencies",
+      "trades": [
+        { "symbol": "OTHR", "currency": "NOK", "hoursBefore": 2 },
+        { "symbol": "SYNO", "currency": "USD", "hoursBefore": 2 }
+      ],
+      "applies": true
+    },
+    {
+      "name": "a late Tokyo fill dated after the close",
+      "holding": { "contract": "7203 @TSEJ", "yahooSymbol": "7203.T", "currency": "JPY" },
+      "statement": { "currency": "JPY" },
+      "trades": [{ "symbol": "7203", "currency": "JPY", "hoursBefore": 23 }],
+      "applies": false
+    }
+  ]
+}

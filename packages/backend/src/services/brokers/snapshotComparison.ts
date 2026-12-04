@@ -8,6 +8,10 @@ import type { BrokerSnapshot } from './snapshot.js';
  * trades only one read lists must account for every quantity difference. A difference they
  * account for is "explained". The 3-day check passes when no daily comparison has an
  * unexplained one.
+ *
+ * Average cost differences are listed but always explained. FolioBuddy takes cost from the
+ * statement (statementCosts.ts), and the live average differs from it once a company pays
+ * capital back.
  */
 
 export const COMPARISON_RESULTS = ['match', 'explained', 'differs'] as const;
@@ -15,24 +19,24 @@ export type ComparisonResult = (typeof COMPARISON_RESULTS)[number];
 export type ComparedSide = 'flex' | 'codex';
 
 /** Same tolerance as reconciliation (ibkrSyncService.ts). */
-const QUANTITY_TOLERANCE = 0.000001;
+export const QUANTITY_TOLERANCE = 0.000001;
 /** Flex and the live API round average cost differently. A wider gap counts. */
 const AVG_COST_TOLERANCE = 0.001;
 const CASH_ABSOLUTE_TOLERANCE = 0.01;
 const CASH_RELATIVE_TOLERANCE = 0.000001;
 /** The two APIs can stamp one fill a few seconds apart. */
-const EXECUTION_TIME_TOLERANCE_MS = 120_000;
+export const EXECUTION_TIME_TOLERANCE_MS = 120_000;
 /** Codex reads 90 days of trades when it names no start. One day of margin. */
-const CODEX_DEFAULT_COVERAGE_MS = 89 * 86_400_000;
+export const CODEX_DEFAULT_COVERAGE_MS = 89 * 86_400_000;
 /**
  * The Flex report closes at 23:59:59 ET, but IBKR dates a Tokyo or Seoul fill from 19:00 ET
  * on the next trade date. So Flex may rightly lack any fill in its last 5 hours.
  */
-const FLEX_NEXT_DAY_MARGIN_MS = 5 * 3_600_000;
+export const FLEX_NEXT_DAY_MARGIN_MS = 5 * 3_600_000;
 /** Each list keeps at most this many rows. The counts stay complete. */
 export const MAX_LISTED_DIFFERENCES = 50;
 /** Yahoo suffixes of the IBKR venues (ibkrCapture.ts). Executions carry the bare code. */
-const VENUE_SUFFIX = /\.(KS|KQ|T|OL|SI|TW)$/;
+export const VENUE_SUFFIX = /\.(KS|KQ|T|OL|SI|TW)$/;
 
 export interface HoldingDifference {
   /** Null for `trades`: trades in a stock that neither read holds. */
@@ -223,7 +227,7 @@ function holdingDifferences(
         field: 'avgCost',
         flex: f.avgCostNative,
         codex: c.avgCostNative,
-        explained: trades.net.has(key),
+        explained: true,
       });
     return out;
   });
@@ -247,7 +251,8 @@ function holdingDifferences(
   return [...rows, ...orphans];
 }
 
-function avgCostsAgree(a: number, b: number): boolean {
+/** Whether two average costs agree within the rounding tolerance. */
+export function avgCostsAgree(a: number, b: number): boolean {
   return Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * AVG_COST_TOLERANCE;
 }
 

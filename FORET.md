@@ -1,5 +1,23 @@
 # FOR[ET].md - FolioBuddy
 
+## Statement costs, and the check that almost stopped them (3 December 2026)
+
+The first Flex comparison flagged one Oslo holding: Flex said its average cost was about 4% lower than the live read did. Both were right. The company had paid part of its distribution as a repayment of capital, the shareholders' own money coming back. IBKR's statement subtracts that from the cost. The live average price never does. Think of buying a bicycle for $100 and getting $4 back from the shop: you paid $96, but the receipt still says $100.
+
+The owner chose the statement's number, and wanted a note every time a holding's cost changes. The catch is timing. The statement is a day old. If you bought more shares this morning, yesterday's statement has the wrong share count. So a sync uses the statement only while the holding has not traded since the statement closed. Otherwise it keeps the live average until the next statement covers the trade. Each change leaves a note under **Cost Changes** in the position's details.
+
+The sandbox run looked perfect. Then, before committing, a reread of the Mac worker showed its own check: before any write, the Mac compares the server's plan with its own IBKR read, and it required every cost to equal IBKR's live average exactly. Every sync with a statement cost would have failed, every day. The sandbox test called the server directly, so it never ran the Mac's check. Now the Mac accepts a statement cost only when the plan lists the statement and the Mac's own read confirms the rule (same quantity, no trade since the close). `verify-ibkr-device.ts` now runs the Mac's check on real server plans, so the two sides cannot drift apart silently.
+
+The same reread found a race. The worker previews, then applies, seconds apart. A Flex read saving a new statement in between would make the apply compute a different plan, and a failed apply blocks the worker until the owner reviews it. Now the preview records which report it read, and the apply reads exactly that one. The newest three reports stay saved, so the pinned report is still there seconds later. A statement that arrives mid-sync waits for the next sync.
+
+A review then found two smaller traps. Flex and the live API round costs differently, so a cost a hair away from the live average would flip back and forth each day and fill the notes with noise. The sync now keeps the live average unless the statement differs by more than 0.1%. And the trade list only has to reach the statement's close, not 5 hours before it. On the first day of a month, the shorter trade list would otherwise have switched every holding back to the live average for one day. A shared file of cases now runs in both the server tests and the Mac tests.
+
+Lessons:
+
+- When two programs check each other, test them together. A test of one side alone can pass while the pair fails.
+- Opt in at the edge. The server uses statement costs only when the Mac says it can verify them, so an old Mac keeps working until it is updated.
+- When a preview and an apply read the same moving data, pin what the preview read. A time filter only narrows the race.
+
 ## Comparing two reads taken hours apart (2 December 2026)
 
 Before Flex replaces the Codex sync, it has to prove it reads the same account the same way. So every day FolioBuddy now fetches a Flex report and compares it with the Mac's Codex sync, without applying either. Three reports in a row with no unexplained difference pass the check.

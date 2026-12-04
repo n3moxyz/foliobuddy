@@ -220,6 +220,8 @@ async function workerFixture(t, hooks = {}) {
           ...(operation === 'claim' && { requestId: hooks.claim?.() ?? null }),
         };
       if (operation === 'preview') {
+        // This worker verifies saved IBKR statement costs, so it asks for them.
+        assert.equal(body.statementCosts, true);
         capture = body.capture;
         const fixture = fixtureCheckpoint(capture);
         preview = {

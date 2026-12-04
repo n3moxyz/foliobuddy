@@ -1,6 +1,6 @@
 # Read-only broker connectors (IBKR Flex, Tiger OAuth2)
 
-Status: in progress. Phase 1, Phase 2 steps 1 and 2 (with the Settings form) and Phase 3 step 1 are built. Phase 2 step 3 is built and collecting its 3 daily comparisons. Decisions A and B are decided.
+Status: in progress. Phase 1, Phase 2 steps 1 and 2 (with the Settings form) and Phase 3 step 1 are built. Phase 2 step 3 is built and collecting its 3 daily comparisons. Its first comparison led to statement costs (built 2026-12-03). Decisions A and B are decided.
 
 ## The rule
 
@@ -325,9 +325,17 @@ Each Flex check now compares its report with the Codex sync closest to it in tim
 - **Read:** `GET /api/v1/brokers/ibkr-flex/comparisons` (Clerk only, `no-store`, empty when connections are off). Disconnect deletes the user's comparisons, so a new connection, which may read another account, starts a new check. A comparison is stored only while its own connection's credential row is locked (`FOR KEY SHARE`). So a disconnect during a comparison waits for the write and then deletes it, and a reconnect never inherits it. A run against a local Postgres confirmed both.
 - **Settings:** **Flex vs Codex Check** under the connection. It says where the check stands (the newest reports in a row without an unexplained difference; one report compared twice counts once) and lists each report. A report with differences expands to a table. Quantities and cash follow the global privacy toggle.
 
+#### Statement costs (built 2026-12-03)
+
+The first production comparison had one unexplained difference: one Oslo holding's average cost was about 4% lower in Flex than in the live API. The company had paid a distribution as a repayment of paid-in capital. Flex `costBasisPrice` deducts such a repayment. The live `average_price` does not. The gap matched one distribution per share.
+
+- **Decision (owner):** holdings use IBKR's statement cost, and FolioBuddy notes every change to a holding's cost. The statement is the most accurate source for cost, but it is a day old. So a sync uses it only while the holding has not traded since the statement closed. On a trade day, the cost uses the live average until the next statement, which makes two notes.
+- **Built:** each Flex read saves its costs, and each IBKR sync applies them under that rule. Each cost change writes a `PositionCostChange` note, listed under **Cost Changes** in the position's details. The comparison now marks every average cost difference as explained (**Expected: statement cost**). A sync's apply reads the report its preview read. A cost within 0.1% of the live average keeps the live average. Rule, storage and the Mac check: [IBKR runbook](../solutions/2026-10-02-ibkr-merlin-background-sync.md#statement-costs).
+- **Mac check:** the worker and the browser helper verified that each cost equals IBKR's live average. They now accept a statement cost only when the checkpoint lists the statement and the rule holds against their own capture. They ask for statement costs explicitly, so an older installed worker keeps the live average until its Mac is updated.
+
 Open:
 
-- The first comparisons will show whether Flex `costBasisPrice` and the live API's average price agree within 0.1%, and whether the two APIs list the same executions. Widen a tolerance only with evidence from those rows.
+- Flex `costBasisPrice` and the live average price can differ by any repayment of capital, so the comparison no longer checks average cost. The two APIs' execution lists are still compared. Widen a tolerance only with evidence from those rows.
 - Flex lists stock trades only. If the Codex capture also lists FX or option trades, those show as unexplained executions. Filter them only after a real row shows one.
 - A cash difference counts as explained by any trade in that currency, whatever its size. On a day with trades in every currency, cash is barely checked. The snapshots carry no trade prices, so a stronger check needs them first.
 - When the Codex trade list starts after the earlier read (the month-to-date fallback, early in a month), trades in that gap are in neither list, so the comparison shows a false difference. It never shows a false pass.

@@ -25,6 +25,7 @@ const mockPrisma = {
     deleteMany: vi.fn(),
   },
   fxRate: { findMany: vi.fn() },
+  positionCostChange: { findMany: vi.fn() },
 };
 
 vi.mock('../../lib/prisma.js', () => ({ prisma: mockPrisma }));
@@ -2093,6 +2094,45 @@ describe('GET /api/positions/:id/history', () => {
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
+  });
+});
+
+describe('GET /api/positions/:id/cost-changes', () => {
+  it("lists the cost notes of the user's own position, newest first", async () => {
+    const note = {
+      id: 'note-1',
+      currency: 'NOK',
+      previousAvgCostNative: 8.5,
+      avgCostNative: 8.2,
+      source: 'statement',
+      statementAsOf: '2026-12-02T04:59:59.000Z',
+      createdAt: '2026-12-03T22:00:00.000Z',
+    };
+    mockPrisma.position.findFirst.mockResolvedValue({ id: 'position-1' });
+    mockPrisma.positionCostChange.findMany.mockResolvedValue([note]);
+
+    const res = await request(app).get('/api/positions/position-1/cost-changes');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual([note]);
+    expect(mockPrisma.position.findFirst).toHaveBeenCalledWith({
+      where: { id: 'position-1', userId: 'test-user-id' },
+      select: { id: true },
+    });
+    expect(mockPrisma.positionCostChange.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { positionId: 'position-1', userId: 'test-user-id' },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+      })
+    );
+  });
+
+  it("answers 404 for another user's position", async () => {
+    mockPrisma.position.findFirst.mockResolvedValue(null);
+    const res = await request(app).get('/api/positions/position-1/cost-changes');
+    expect(res.status).toBe(404);
+    expect(mockPrisma.positionCostChange.findMany).not.toHaveBeenCalled();
   });
 });
 

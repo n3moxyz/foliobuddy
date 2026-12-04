@@ -674,6 +674,36 @@ router.get('/:id/history', async (req, res, next) => {
   }
 });
 
+// One note for each change an IBKR sync or restore made to the native average cost.
+router.get('/:id/cost-changes', async (req, res, next) => {
+  try {
+    const position = await prisma.position.findFirst({
+      where: { id: req.params.id, userId: req.userId! },
+      select: { id: true },
+    });
+    if (!position) {
+      throw new AppError('Position not found', 404);
+    }
+    const changes = await prisma.positionCostChange.findMany({
+      where: { positionId: req.params.id, userId: req.userId! },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+      select: {
+        id: true,
+        currency: true,
+        previousAvgCostNative: true,
+        avgCostNative: true,
+        source: true,
+        statementAsOf: true,
+        createdAt: true,
+      },
+    });
+    res.json(changes);
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.delete('/:id/history/:historyId', async (req, res, next) => {
   try {
     const position = await navTransaction(async (tx) => {

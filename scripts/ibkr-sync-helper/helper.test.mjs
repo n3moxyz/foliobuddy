@@ -8,7 +8,7 @@ import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { createPermitConsumer } from './permits.mjs';
 import { collectCapture, normalizeExecutions, sourceData } from './capture.mjs';
-import { hash, savePrivate, verifyCheckpoint, verifyReadback } from './audit.mjs';
+import { hash, savePrivate, statementApplies, verifyCheckpoint, verifyReadback } from './audit.mjs';
 import { createHelper, storeState, secretHash } from './server.mjs';
 import { fixtureCapture, fixtureCheckpoint, response } from './fixtures.test-support.mjs';
 import { stopLaunchAgent } from './launch-agent.mjs';
@@ -209,6 +209,137 @@ test('checkpoint refuses ownership, ledger/history, source and state mismatches'
         ),
       /newer sync or cash edit/
     );
+  }
+});
+
+test('checkpoint accepts a saved statement cost only where its own reads allow it', () => {
+  const HOUR = 3600000;
+  const close = (capture) => Date.parse(capture.first.capturedAt) - 20 * HOUR;
+  const trade = (capture, hoursAfterClose, symbol = 'TEST', currency = 'USD') => ({
+    id: `trade-${hoursAfterClose}`,
+    symbol,
+    currency,
+    side: 'BUY',
+    quantity: 1,
+    date: new Date(close(capture) + hoursAfterClose * HOUR).toISOString(),
+  });
+  // A sync whose stock takes cost 73.5 from a statement, against a live average of 75.
+  function sync({
+    change = () => {},
+    statement = {},
+    cost = 73.5,
+    evidence = true,
+    report = undefined,
+  } = {}) {
+    const capture = fixtureCapture();
+    change(capture);
+    const { backup } = fixtureCheckpoint(capture);
+    const asOf = statement.asOf ?? new Date(close(capture)).toISOString();
+    if (evidence) {
+      backup.statementReport = report === undefined ? asOf : report;
+      backup.statements = [
+        {
+          instrumentId: 777,
+          currency: 'USD',
+          quantity: 10,
+          avgCostNative: 73.5,
+          ...statement,
+          asOf,
+        },
+      ];
+    }
+    backup.after[1].avgCostNative = cost;
+    return () =>
+      verifyCheckpoint(
+        backup,
+        capture,
+        'cash',
+        hash({ before: backup.before, after: backup.after })
+      );
+  }
+  assert.equal(sync()().owner, 'fictional-owner');
+  // Trades in other stocks or currencies, or before the close's 5-hour margin, do not matter.
+  sync({
+    change: (c) => {
+      c.executions = [trade(c, 2, 'OTHER'), trade(c, 2, 'TEST', 'SGD'), trade(c, -6)];
+    },
+  })();
+  for (const [label, options, error] of [
+    ['live cost with statement evidence', { cost: 75 }, /statement cost does not apply/],
+    ['statement cost without evidence', { evidence: false }, /differs from IBKR/],
+    ['evidence for another cost', { statement: { avgCostNative: 70 } }, /does not apply/],
+    ['another quantity', { statement: { quantity: 9 } }, /does not apply/],
+    ['another currency', { statement: { currency: 'SGD' } }, /does not apply/],
+    [
+      'a trade since the close',
+      { change: (c) => (c.executions = [trade(c, 2)]) },
+      /does not apply/,
+    ],
+    [
+      'a late fill before the close',
+      { change: (c) => (c.executions = [trade(c, -4)]) },
+      /does not apply/,
+    ],
+    [
+      'a trade list starting after the close',
+      { change: (c) => (c.executionsFrom = new Date(close(c) + HOUR).toISOString()) },
+      /does not apply/,
+    ],
+    [
+      'a cost within rounding of the live average',
+      { statement: { avgCostNative: 74.99 }, cost: 74.99 },
+      /does not apply/,
+    ],
+    ['a contract IBKR does not hold', { statement: { instrumentId: 999 } }, /does not hold/],
+    ['malformed evidence', { statement: { quantity: 'ten' } }, /evidence is invalid/],
+    ['evidence from another report', { report: '2026-01-01T00:00:00.000Z' }, /evidence is invalid/],
+    ['statements without a report', { report: null }, /evidence is invalid/],
+  ]) {
+    assert.throws(sync(options), error, label);
+  }
+  assert.throws(
+    sync({ statement: { asOf: new Date(Date.now() + HOUR).toISOString() } }),
+    /does not apply/,
+    'a close after the capture'
+  );
+});
+
+test("the Mac statement rule gives the server's answer for each shared case", async () => {
+  const rules = JSON.parse(
+    await readFile(new URL('./statement-rule-cases.json', import.meta.url), 'utf8')
+  );
+  const read = Date.parse(rules.firstRead);
+  const at = (hoursBefore) => new Date(read - hoursBefore * 3600000).toISOString();
+  for (const rule of rules.cases) {
+    const h = { ...rules.holding, ...rule.holding };
+    const s = { ...rules.statement, ...rule.statement };
+    const capture = {
+      first: { capturedAt: at(0) },
+      second: { capturedAt: new Date(read + 60000).toISOString() },
+      ...(rule.executionsFromHoursBefore !== undefined && {
+        executionsFrom: at(rule.executionsFromHoursBefore),
+      }),
+      executions: (rule.trades ?? []).map((t) => ({
+        symbol: t.symbol,
+        currency: t.currency,
+        date: at(t.hoursBefore),
+      })),
+    };
+    const holding = {
+      contract_id: h.instrumentId,
+      contract_description: h.contract,
+      currency: h.currency,
+      position: h.quantity,
+      average_price: h.averagePrice,
+    };
+    const statement = {
+      instrumentId: h.instrumentId,
+      currency: s.currency,
+      quantity: s.quantity,
+      avgCostNative: s.avgCostNative,
+      asOf: at(s.closeHoursBefore),
+    };
+    assert.equal(statementApplies(statement, holding, capture), rule.applies, rule.name);
   }
 });
 
@@ -510,6 +641,8 @@ test('HTTP helper binds pairing and every operation to fresh owner permits, with
     const replay = await prepared('capture');
     const started = await (await post('capture', replay)).json();
     assert.equal(started.jobId.length, 43);
+    // The browser asks for statement costs only when the helper verifies them.
+    assert.equal(started.statementCosts, true);
     assert.equal(captures, 1);
     assert.equal((await post('capture', replay)).status, 409);
     assert.equal((await authorized('verify', { jobId: started.jobId, readback: {} })).status, 409);

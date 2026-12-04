@@ -197,7 +197,12 @@ export async function runWorker({
     }
     stage = 'capture';
     await persist({ phase: 'previewing', capturedAt: capture.second.capturedAt });
-    const preview = await client.request('preview', { capture, ...(requestId && { requestId }) });
+    // statementCosts: this worker verifies saved IBKR statement costs (audit.mjs).
+    const preview = await client.request('preview', {
+      capture,
+      statementCosts: true,
+      ...(requestId && { requestId }),
+    });
     if (id(preview.attemptId)) attemptId = preview.attemptId;
     if (
       !attemptId ||

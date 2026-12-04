@@ -44,6 +44,83 @@ export async function savePrivate(directory, name, value) {
   return hash(JSON.parse(readback));
 }
 
+// The server's statement cost rule (packages/backend/src/services/brokers/statementCosts.ts).
+// Keep these values equal to the server's. statement-rule-cases.json tests both rules.
+const STATEMENT_QUANTITY_TOLERANCE = 0.000001;
+// Flex and the live API round average cost differently. A smaller gap is rounding.
+const STATEMENT_COST_TOLERANCE = 0.001;
+// IBKR dates a late Tokyo or Seoul fill on the next trade date: 5 hours, plus 2 minutes of
+// execution time tolerance.
+const STATEMENT_TRADE_MARGIN_MS = 5 * 3600000 + 120000;
+// Without a start, the live trade list covers 89 days.
+const DEFAULT_TRADE_COVERAGE_MS = 89 * 86400000;
+const VENUE_SUFFIX = /\.(KS|KQ|T|OL|SI|TW)$/;
+
+/** The saved IBKR statement costs the server used, by contract, all from one report. */
+function statementEvidence(backup) {
+  const statements = new Map();
+  const report = backup.statementReport;
+  check(
+    (report === undefined) === (backup.statements === undefined),
+    'The statement cost evidence is invalid.'
+  );
+  if (backup.statements === undefined) return statements;
+  check(
+    (report === null || (typeof report === 'string' && Number.isFinite(Date.parse(report)))) &&
+      Array.isArray(backup.statements) &&
+      backup.statements.length <= 100 &&
+      (report !== null || backup.statements.length === 0),
+    'The statement cost evidence is invalid.'
+  );
+  for (const s of backup.statements) {
+    check(
+      s &&
+        Number.isSafeInteger(s.instrumentId) &&
+        typeof s.currency === 'string' &&
+        Number.isFinite(s.quantity) &&
+        Number.isFinite(s.avgCostNative) &&
+        s.avgCostNative >= 0 &&
+        s.asOf === report &&
+        !statements.has(s.instrumentId),
+      'The statement cost evidence is invalid.'
+    );
+    statements.set(s.instrumentId, s);
+  }
+  return statements;
+}
+
+/**
+ * Whether a saved statement may set this holding's cost, by this capture's own reads: same
+ * currency and quantity, a close before the capture, a trade list that reaches back to the
+ * close and holds no trade in this stock since then, and a cost outside rounding.
+ */
+export function statementApplies(statement, holding, capture) {
+  const firstTime = Date.parse(capture.first.capturedAt);
+  const close = Date.parse(statement.asOf);
+  const since = close - STATEMENT_TRADE_MARGIN_MS;
+  const coveredFrom = capture.executionsFrom
+    ? Date.parse(capture.executionsFrom)
+    : firstTime - DEFAULT_TRADE_COVERAGE_MS;
+  const code = /^([A-Za-z0-9.^-]+) @[A-Z0-9]+$/
+    .exec(holding.contract_description ?? '')?.[1]
+    ?.toUpperCase();
+  if (
+    statement.currency !== holding.currency ||
+    Math.abs(statement.quantity - holding.position) > STATEMENT_QUANTITY_TOLERANCE ||
+    close > Date.parse(capture.second.capturedAt) ||
+    !(coveredFrom <= close) ||
+    Math.abs(statement.avgCostNative - holding.average_price) <=
+      Math.max(Math.abs(statement.avgCostNative), Math.abs(holding.average_price)) *
+        STATEMENT_COST_TOLERANCE ||
+    !code
+  )
+    return false;
+  const codes = new Set([code, code.replace(VENUE_SUFFIX, '')]);
+  return !capture.executions.some(
+    (e) => codes.has(e.symbol) && e.currency === holding.currency && Date.parse(e.date) >= since
+  );
+}
+
 /** Verify the exact capture, ownership, immutable ledger, history and preview hash. */
 export function verifyCheckpoint(backup, capture, anchor, state) {
   const firstTime = Date.parse(capture?.first?.capturedAt);
@@ -94,6 +171,11 @@ export function verifyCheckpoint(backup, capture, anchor, state) {
     ...row
   }) => row;
   const openHoldings = capture.second.positions.filter((holding) => holding.position !== 0);
+  const statements = statementEvidence(backup);
+  check(
+    [...statements.keys()].every((id) => openHoldings.some((p) => p.contract_id === id)),
+    'The statement cost evidence names a contract IBKR does not hold.'
+  );
   for (const row of before) {
     const next = after.find((candidate) => candidate.id === row.id);
     for (const savedTime of [row.ibkrSyncedAt, row.ibkrCash?.capturedAt]) {
@@ -155,15 +237,23 @@ export function verifyCheckpoint(backup, capture, anchor, state) {
       );
     } else {
       const holding = openHoldings.find((p) => p.contract_id === next.ibkrContractId);
-      if (holding)
+      if (holding) {
+        // The cost is IBKR's live average, or the saved statement's when the server used it.
+        const statement = statements.get(holding.contract_id);
+        if (statement)
+          check(
+            next.avgCostNative === statement.avgCostNative &&
+              statementApplies(statement, holding, capture),
+            'A saved IBKR statement cost does not apply to a holding.'
+          );
         check(
           next.quantity === holding.position &&
-            next.avgCostNative === holding.average_price &&
+            (statement || next.avgCostNative === holding.average_price) &&
             next.costCurrency === holding.currency &&
             next.ibkrSyncedAt === capture.second.capturedAt,
           'A checkpoint holding differs from IBKR.'
         );
-      else {
+      } else {
         check(
           next.quantity === 0 &&
             next.avgCostNative === row.avgCostNative &&

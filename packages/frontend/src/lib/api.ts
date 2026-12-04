@@ -39,6 +39,7 @@ import type {
   PortfolioNewsResponse,
   PortfolioSummary,
   Position,
+  PositionCostChange,
   PositionHistoryEntry,
   ProviderName,
   ProviderSearchResult,
@@ -194,6 +195,8 @@ export const api = {
     cashPositionId: string;
     input: unknown;
     expectedState?: string;
+    statementCosts?: boolean;
+    statementReport?: string | null;
   }) =>
     request<IbkrReconciliationResult>('/ibkr/reconcile', {
       method: 'POST',
@@ -250,6 +253,8 @@ export const api = {
     request<Performer[]>(`/positions/performers/worst?limit=${limit}`),
   getPosition: (id: string) => request<Position>(`/positions/${id}`),
   getPositionHistory: (id: string) => request<PositionHistoryEntry[]>(`/positions/${id}/history`),
+  getPositionCostChanges: (id: string) =>
+    request<PositionCostChange[]>(`/positions/${id}/cost-changes`),
   cancelPositionHistory: (id: string, historyId: string) =>
     request<Position>(`/positions/${id}/history/${historyId}`, { method: 'DELETE' }),
   createPosition: (data: CreatePositionData) => writePosition<Position>('/positions', 'POST', data),

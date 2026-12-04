@@ -36,6 +36,7 @@ const captureTime = '2026-10-01T15:00:00.000Z';
 const jobId = 'j'.repeat(43);
 const fxError = 'IBKR currency cash does not tally with BASE; incomplete capture';
 let captureCount: number;
+let helperStatementCosts: boolean;
 let latestCaptureTime: string;
 const queuedRequest: IbkrSyncRequest = {
   id: 'remote-request',
@@ -127,6 +128,7 @@ beforeEach(() => {
   installAuthSession('owner-a', `session-${serial}`, async () => 'token-a');
   permits.issue.mockResolvedValue({ permit: 'p'.repeat(43), expiresAt: '2099-01-01T00:00:00Z' });
   captureCount = 0;
+  helperStatementCosts = false;
   latestCaptureTime = captureTime;
   order = [];
   localStorage.clear();
@@ -140,7 +142,11 @@ beforeEach(() => {
     return {
       applied: input.action === 'apply',
       state: 'reviewed-state',
-      backup: { before: [{ id, ibkrCash: null }], after: [{ id, ibkrCash: { balances: [] } }] },
+      backup: {
+        before: [{ id, ibkrCash: null }],
+        after: [{ id, ibkrCash: { balances: [] } }],
+        ...(input.statementCosts && { statementReport: '2026-12-02T20:00:00.000Z' }),
+      },
       cash: {
         source: 'ibkr',
         capturedAt: captureTime,
@@ -186,6 +192,7 @@ beforeEach(() => {
               version: 2,
               jobId: `${jobId.slice(0, -1)}${captureCount}`,
               capture: brokerCapture(captureCount++),
+              ...(helperStatementCosts && { statementCosts: true }),
             }
           : step === 'checkpoint'
             ? { verified: true, state: 'reviewed-state' }
@@ -442,6 +449,24 @@ describe('one-click IBKR orchestration', () => {
         ibkrCash: { ...saved.ibkrCash!, source: 'manual' },
       })
     ).toBe(false);
+  });
+  it('keeps the live average with a helper that does not verify statement costs', async () => {
+    await syncIbkrDirect(id);
+    for (const [input] of vi.mocked(api.reconcileIbkr).mock.calls)
+      expect(input).not.toHaveProperty('statementCosts');
+  });
+  it('asks for statement costs in preview and apply when the helper verifies them', async () => {
+    helperStatementCosts = true;
+    await syncIbkrDirect(id);
+    expect(
+      vi
+        .mocked(api.reconcileIbkr)
+        .mock.calls.map(([input]) => [input.action, input.statementCosts, input.statementReport])
+    ).toEqual([
+      ['preview', true, undefined],
+      // The apply reads the report its preview read.
+      ['apply', true, '2026-12-02T20:00:00.000Z'],
+    ]);
   });
   it('checks ownership, verifies backup before apply, then independently reads back', async () => {
     await syncIbkrDirect(id);

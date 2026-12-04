@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   syncRuns: vi.fn(),
   comparisons: vi.fn(),
   deleteComparisons: vi.fn(),
+  saveStatementCosts: vi.fn(),
+  deleteStatementCosts: vi.fn(),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -27,6 +29,10 @@ vi.mock('../../lib/prisma.js', () => ({
   },
 }));
 vi.mock('../../lib/logger.js', () => ({ logger: mocks.logger }));
+vi.mock('../../services/brokers/statementCosts.js', () => ({
+  saveStatementCosts: mocks.saveStatementCosts,
+  deleteStatementCosts: mocks.deleteStatementCosts,
+}));
 vi.mock('../../lib/sentry.js', () => ({
   Sentry: { captureException: mocks.captureException },
   initSentry: vi.fn(),
@@ -103,6 +109,8 @@ beforeEach(() => {
   mocks.syncRuns.mockResolvedValue([]);
   mocks.comparisons.mockResolvedValue([]);
   mocks.deleteComparisons.mockResolvedValue({ count: 0 });
+  mocks.saveStatementCosts.mockResolvedValue('saved');
+  mocks.deleteStatementCosts.mockResolvedValue(undefined);
   seen.length = 0;
 });
 afterEach(async () => {
@@ -208,13 +216,14 @@ describe('status and disconnect', () => {
       });
   });
 
-  it('deletes the row and its comparisons on disconnect', async () => {
+  it('deletes the row, its comparisons and its statement costs on disconnect', async () => {
     await save();
     await request(app).delete(PATH).expect(204);
     expect(table.current!.row(ALICE)).toBeUndefined();
     expect(mocks.deleteComparisons).toHaveBeenCalledWith({
       where: { userId: ALICE, connector: 'ibkr-flex' },
     });
+    expect(mocks.deleteStatementCosts).toHaveBeenCalledWith(ALICE);
     expect(record(await request(app).get(PATH)).body.connected).toBe(false);
   });
 });
@@ -226,6 +235,7 @@ describe('ownership', () => {
     record(await request(app).post(`${PATH}/test`).set(as(BOB)).expect(404));
     await request(app).delete(PATH).set(as(BOB)).expect(204);
     expect(table.current!.row(ALICE)).toBeDefined();
+    expect(mocks.deleteStatementCosts).not.toHaveBeenCalledWith(ALICE);
     expect(mocks.fetchSnapshot).not.toHaveBeenCalled();
   });
 
@@ -253,14 +263,23 @@ describe('test connection', () => {
     });
   });
 
-  it('looks for a Codex sync to compare with after a successful check only', async () => {
+  it('saves statement costs and looks for a Codex sync after a successful check only', async () => {
     await save();
     mocks.fetchSnapshot.mockRejectedValueOnce(new IbkrFlexError('token-expired', 'expired', 409));
     await request(app).post(`${PATH}/test`).expect(202);
     await flexJobQueue.idle();
     expect(mocks.syncRuns).not.toHaveBeenCalled();
+    expect(mocks.saveStatementCosts).not.toHaveBeenCalled();
     await request(app).post(`${PATH}/test`).expect(202);
     await flexJobQueue.idle();
+    expect(mocks.saveStatementCosts).toHaveBeenCalledWith(
+      ALICE,
+      expect.objectContaining({ source: 'ibkr-flex', accountRef: '0000' }),
+      table.current!.row(ALICE)!.createdAt
+    );
+    expect(mocks.logger.info).toHaveBeenCalledWith('IBKR Flex statement costs', {
+      result: 'saved',
+    });
     expect(mocks.syncRuns).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ userId: ALICE, kind: 'sync' }) })
     );

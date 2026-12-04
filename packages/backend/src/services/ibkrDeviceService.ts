@@ -38,7 +38,14 @@ const maxDeviceGrants = 50;
 const operationSchemas = {
   status: z.object({}).strict(),
   claim: z.object({}).strict(),
-  preview: z.object({ capture: z.unknown(), requestId: requestId.optional() }).strict(),
+  preview: z
+    .object({
+      capture: z.unknown(),
+      requestId: requestId.optional(),
+      // An updated worker accepts saved IBKR statement costs (ibkrSyncService.ts).
+      statementCosts: z.literal(true).optional(),
+    })
+    .strict(),
   apply: z.object({ attemptId, checkpointHash: digest }).strict(),
   readback: z.object({ attemptId }).strict(),
   complete: z.object({ attemptId, readbackHash: digest }).strict(),
@@ -278,8 +285,11 @@ function exactEvidence(attempt: IbkrSyncAttempt, identity: Identity) {
       before: z.array(z.unknown()).max(101),
       after: z.array(z.unknown()).max(101),
       source: z.unknown(),
+      statementReport: z.string().datetime().nullable().optional(),
+      statements: z.array(z.unknown()).max(101).optional(),
     })
     .strict()
+    .refine((b) => (b.statementReport === undefined) === (b.statements === undefined))
     .parse(JSON.parse(attempt.backupText));
   requireIbkr(
     hashIbkrDevice(backup) === attempt.checkpointHash &&
@@ -487,7 +497,11 @@ export async function ibkrDeviceRequest(request: {
           })) < 12,
           'Too many IBKR sync attempts today; owner review is required'
         );
-        const { capture: captureRaw, requestId } = operationSchemas.preview.parse(payload);
+        const {
+          capture: captureRaw,
+          requestId,
+          statementCosts,
+        } = operationSchemas.preview.parse(payload);
         if (requestId) await requireClaimedIbkrSyncRequest(tx, device.id, requestId);
         const { capture } = validateIbkrCapture(captureRaw);
         requireIbkr(
@@ -498,6 +512,7 @@ export async function ibkrDeviceRequest(request: {
           kind: 'sync',
           cashPositionId: device.cashPositionId,
           input: capture,
+          statementCosts,
         });
         requireIbkr(
           !preview.applied && preview.state,
@@ -553,6 +568,9 @@ export async function ibkrDeviceRequest(request: {
           cashPositionId: device.cashPositionId,
           input: exact.capture,
           expectedState: attempt.state,
+          // Apply exactly as previewed: the same statement report, or none.
+          statementCosts: exact.backup.statementReport !== undefined,
+          statementReport: exact.backup.statementReport,
         });
         requireIbkr(result.applied && result.runId, 'IBKR apply did not produce a saved run');
         await tx.ibkrSyncAttempt.update({

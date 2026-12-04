@@ -103,6 +103,8 @@ function ComparisonRow({ comparison }: { comparison: FlexComparison }) {
   );
 }
 
+const status = (explained: boolean) => (explained ? 'Explained by trades' : 'Unexplained');
+
 const FIELD_LABEL = {
   quantity: 'quantity',
   avgCost: 'average cost',
@@ -135,18 +137,24 @@ function DifferenceTable({ comparison }: { comparison: FlexComparison }) {
           ? shares(d.codex)
           : price(d.codex, d.currency),
       explained: d.explained,
+      // A statement cost differs from the live average by design. The sync takes the
+      // statement's only while the holding has not traded since its close.
+      status:
+        d.field === 'avgCost' && d.explained ? 'Expected: statement cost' : status(d.explained),
     })),
     ...details.cash.map((d) => ({
       item: `${d.currency} cash`,
       flex: cash(d.flex, d.currency),
       codex: cash(d.codex, d.currency),
       explained: d.explained,
+      status: status(d.explained),
     })),
     ...details.executions.map((d) => ({
       item: `${d.side === 'BUY' ? 'Buy' : 'Sell'} ${formatQuantity(d.quantity, AssetCategory.EQUITY)} ${d.symbol}, ${formatDateTime(d.date)}`,
       flex: d.onlyIn === 'flex' ? 'Listed' : 'Not listed',
       codex: d.onlyIn === 'codex' ? 'Listed' : 'Not listed',
       explained: false,
+      status: status(false),
     })),
   ];
   const listed = rows.length;
@@ -180,9 +188,7 @@ function DifferenceTable({ comparison }: { comparison: FlexComparison }) {
               <td className="py-1 pr-3">{row.item}</td>
               <td className="whitespace-nowrap py-1 pr-3">{row.flex}</td>
               <td className="whitespace-nowrap py-1 pr-3">{row.codex}</td>
-              <td className={`py-1 ${row.explained ? '' : 'text-warning'}`}>
-                {row.explained ? 'Explained by trades' : 'Unexplained'}
-              </td>
+              <td className={`py-1 ${row.explained ? '' : 'text-warning'}`}>{row.status}</td>
             </tr>
           ))}
         </tbody>
