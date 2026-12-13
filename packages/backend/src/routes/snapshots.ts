@@ -23,8 +23,8 @@ const createManualSnapshotSchema = z.object({
     .refine(isValidDateInput, 'Invalid timestamp')
     .transform((s) => new Date(s)),
   snapshotType: z.enum(SNAPSHOT_TYPES).default(SnapshotType.DAILY),
-  totalValueUsd: z.number().positive(),
-  totalCostBasis: z.number().optional(),
+  totalValueUsd: z.number().finite().positive(),
+  totalCostBasis: z.number().finite().optional(),
   notes: z.string().optional(),
 });
 
@@ -35,8 +35,8 @@ const updateSnapshotSchema = z.object({
     .transform((s) => new Date(s))
     .optional(),
   snapshotType: z.enum(SNAPSHOT_TYPES).optional(),
-  totalValueUsd: z.number().positive().optional(),
-  totalCostBasis: z.number().optional(),
+  totalValueUsd: z.number().finite().positive().optional(),
+  totalCostBasis: z.number().finite().optional(),
   notes: z.string().optional(),
 });
 
@@ -133,8 +133,8 @@ router.get('/monthly', async (req, res, next) => {
 const bulkImportSnapshotSchema = z.object({
   timestamp: z.string().refine(isValidDateInput, 'Invalid timestamp'),
   snapshotType: z.enum(SNAPSHOT_TYPES).default(SnapshotType.DAILY),
-  totalValueUsd: z.number().min(0),
-  totalCostBasis: z.number().optional().nullable(),
+  totalValueUsd: z.number().finite().min(0),
+  totalCostBasis: z.number().finite().optional().nullable(),
   notes: z.string().optional().nullable(),
 });
 

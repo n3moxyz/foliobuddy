@@ -26,12 +26,12 @@ const createTradeSchema = z
   .object({
     assetId: z.string().min(1),
     direction: z.enum(TRADE_DIRECTIONS).default(TradeDirection.LONG),
-    entryPrice: z.number().positive(),
-    exitPrice: z.number().positive().optional(),
-    quantity: z.number().positive(),
+    entryPrice: z.number().finite().positive(),
+    exitPrice: z.number().finite().positive().optional(),
+    quantity: z.number().finite().positive(),
     entryDate: validDateString.transform((s) => new Date(s)),
     exitDate: validDateString.transform((s) => new Date(s)).optional(),
-    fundingCost: z.number().nonnegative().optional(),
+    fundingCost: z.number().finite().nonnegative().optional(),
     notes: z.string().optional(),
     tags: z.array(z.string()).optional(),
   })
@@ -47,20 +47,20 @@ const createTradeSchema = z
 
 const updateTradeSchema = z.object({
   direction: z.enum(TRADE_DIRECTIONS).optional(),
-  entryPrice: z.number().positive().optional(),
-  exitPrice: z.number().positive().optional(),
-  quantity: z.number().positive().optional(),
+  entryPrice: z.number().finite().positive().optional(),
+  exitPrice: z.number().finite().positive().optional(),
+  quantity: z.number().finite().positive().optional(),
   entryDate: validDateString.transform((s) => new Date(s)).optional(),
   exitDate: validDateString.transform((s) => new Date(s)).optional(),
-  fundingCost: z.number().nonnegative().optional(),
+  fundingCost: z.number().finite().nonnegative().optional(),
   notes: z.string().optional(),
   tags: z.array(z.string()).optional(),
 });
 
 const closeTradeSchema = z.object({
-  exitPrice: z.number().positive(),
+  exitPrice: z.number().finite().positive(),
   exitDate: validDateString.transform((s) => new Date(s)).optional(),
-  fundingCost: z.number().nonnegative().optional(),
+  fundingCost: z.number().finite().nonnegative().optional(),
   notes: z.string().optional(),
 });
 
@@ -478,12 +478,12 @@ const bulkImportTradeSchema = z
       category: z.enum(ASSET_CATEGORIES),
     }),
     direction: z.enum(TRADE_DIRECTIONS),
-    entryPrice: z.number().positive(),
-    exitPrice: z.number().positive().optional().nullable(),
-    quantity: z.number().positive(),
+    entryPrice: z.number().finite().positive(),
+    exitPrice: z.number().finite().positive().optional().nullable(),
+    quantity: z.number().finite().positive(),
     entryDate: validDateString,
     exitDate: validDateString.optional().nullable(),
-    fundingCost: z.number().nonnegative().optional(),
+    fundingCost: z.number().finite().nonnegative().optional(),
     status: z.enum(TRADE_STATUSES).optional(),
     notes: z.string().optional().nullable(),
     tags: z.array(z.string()).optional().nullable(),

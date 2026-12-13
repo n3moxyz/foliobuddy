@@ -450,6 +450,21 @@ describe('YahooFinanceProvider', () => {
     });
   });
 
+  it('drops news whose link is not a web link', async () => {
+    searchMock.mockResolvedValue({
+      quotes: [],
+      news: [
+        { uuid: 'bad-1', title: 'Script link', link: 'javascript:alert(1)' },
+        { uuid: 'bad-2', title: 'Data link', link: 'data:text/html,<script>alert(1)</script>' },
+        { uuid: 'good', title: 'Web link', link: 'https://example.com/ok' },
+      ],
+    });
+
+    const items = await new YahooFinanceProvider().getNews('XSS-LINKS', 8);
+
+    expect(items.map((item) => item.id)).toEqual(['good']);
+  });
+
   it('maps search news into news items, tolerating unix-second timestamps, and caches', async () => {
     searchMock.mockResolvedValue({
       quotes: [],

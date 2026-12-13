@@ -51,7 +51,7 @@ const createAssetSchema = z.object({
   providerAssetId: z.string().nullable().optional(),
   nativeCurrency: z.string().optional(),
   exchange: z.string().nullable().optional(),
-  currentPriceUsd: z.number().nonnegative().optional(),
+  currentPriceUsd: z.number().finite().nonnegative().optional(),
 });
 
 const updateAssetSchema = createAssetSchema
@@ -617,11 +617,27 @@ router.post('/:id/refresh-price', async (req, res, next) => {
   }
 });
 
+// Catalog rows are shared, and the app renders this as a link for every holder.
+// `z.string().url()` alone accepts `javascript:` and `data:` links.
+const MAX_FACTSHEET_URL_LENGTH = 2048;
+const httpUrlSchema = z
+  .string()
+  .max(MAX_FACTSHEET_URL_LENGTH)
+  .url()
+  .refine((value) => {
+    try {
+      const { protocol } = new URL(value);
+      return protocol === 'https:' || protocol === 'http:';
+    } catch {
+      return false;
+    }
+  }, 'Must be an http or https link');
+
 const createUnitTrustSchema = z.object({
   symbol: z.string().min(1).max(MAX_ASSET_SYMBOL_LENGTH),
   name: z.string().trim().min(1).max(MAX_ASSET_NAME_LENGTH),
   nativeCurrency: z.string().min(1).max(8).default('SGD'),
-  factsheetUrl: z.string().url().optional().nullable(),
+  factsheetUrl: httpUrlSchema.optional().nullable(),
   isin: z.string().min(1).max(20).optional().nullable(),
   initialNav: z.number().finite().positive().optional(),
   navAsOfDate: z.string().datetime().optional(),
@@ -797,6 +813,12 @@ router.post(
 
       if (!Buffer.isBuffer(body) || body.length === 0) {
         throw new AppError('PDF body is required (received empty or invalid body)', 400);
+      }
+
+      // Check the content, not the file name or Content-Type: a PDF starts with
+      // this marker (the format allows a little leading junk).
+      if (!body.subarray(0, 1024).includes('%PDF-')) {
+        throw new AppError('Upload a PDF statement file', 415);
       }
 
       const pdfBuffer = body;

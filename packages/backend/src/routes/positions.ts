@@ -44,8 +44,8 @@ const router = Router();
 
 const createPositionSchema = z.object({
   assetId: z.string().min(1),
-  quantity: z.number().positive(),
-  avgCostUsd: z.number().min(0).default(0),
+  quantity: z.number().finite().positive(),
+  avgCostUsd: z.number().finite().min(0).default(0),
   ...nativeCostFields,
   storageType: z.enum(STORAGE_TYPES).default(StorageType.WALLET),
   storageLocation: z.string().optional(),
@@ -56,7 +56,7 @@ const createPositionSchema = z.object({
 
 const positionDeltaSchema = z.object({
   mode: z.enum(['add', 'reduce']),
-  quantity: z.number().positive(),
+  quantity: z.number().finite().positive(),
   // JSON 1e999 parses to Infinity; .finite() keeps it out of the history table.
   totalCostUsd: z.number().finite().min(0).optional(),
   // Reduce only: sale proceeds. Never touches cost basis; credited to the linked cash pile.
@@ -371,8 +371,8 @@ const bulkImportPositionSchema = z.object({
     nativeCurrency: z.string().nullable().optional(),
     exchange: z.string().nullable().optional(),
   }),
-  quantity: z.number().positive(),
-  avgCostUsd: z.number().min(0).default(0),
+  quantity: z.number().finite().positive(),
+  avgCostUsd: z.number().finite().min(0).default(0),
   ...nativeCostFields,
   storageType: z.enum(STORAGE_TYPES).default(StorageType.CEX),
   storageLocation: z.string().nullable().optional(),

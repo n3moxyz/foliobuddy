@@ -8,6 +8,15 @@ import type {
 } from './types.js';
 
 const COINGECKO_BASE_URL = 'https://api.coingecko.com/api/v3';
+
+// Ids come from the shared catalog and from request paths. An id with `#`, `&`,
+// `,` or `/` would rewrite the request URL: one bad row could fail a whole price
+// batch, and `..` could reach other endpoints with the server's API key.
+const COINGECKO_ID_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/;
+
+export function isCoinGeckoId(id: string): boolean {
+  return COINGECKO_ID_PATTERN.test(id);
+}
 const RATE_LIMIT_DELAY = 2100;
 const BATCH_SIZE = 50;
 const PRICE_CACHE_DURATION_MS = 30_000;
@@ -132,10 +141,12 @@ export class CoinGeckoProvider implements AssetPriceProvider {
     return prices;
   }
 
-  private async fetchBatchPrices(ids: string[]): Promise<Map<string, number>> {
+  private async fetchBatchPrices(requestedIds: string[]): Promise<Map<string, number>> {
     const prices = new Map<string, number>();
+    // One malformed catalog id must not fail the batch for every other coin.
+    const ids = requestedIds.filter(isCoinGeckoId);
     if (ids.length === 0) return prices;
-    const url = `${COINGECKO_BASE_URL}/simple/price?ids=${ids.join(',')}&vs_currencies=usd&include_24hr_change=true`;
+    const url = `${COINGECKO_BASE_URL}/simple/price?ids=${ids.map(encodeURIComponent).join(',')}&vs_currencies=usd&include_24hr_change=true`;
     try {
       const data = await this.rateLimitedFetch<CoinGeckoPriceResponse>(url);
       for (const [id, priceData] of Object.entries(data)) {
@@ -150,7 +161,8 @@ export class CoinGeckoProvider implements AssetPriceProvider {
   async getDirectPrice(providerAssetId: string): Promise<number | null> {
     const cached = this.priceCache.get(providerAssetId);
     if (cached !== undefined) return cached;
-    const url = `${COINGECKO_BASE_URL}/simple/price?ids=${providerAssetId}&vs_currencies=usd`;
+    if (!isCoinGeckoId(providerAssetId)) return null;
+    const url = `${COINGECKO_BASE_URL}/simple/price?ids=${encodeURIComponent(providerAssetId)}&vs_currencies=usd`;
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5000);
@@ -263,7 +275,8 @@ export class CoinGeckoProvider implements AssetPriceProvider {
     const cacheKey = `${providerAssetId}-${days}`;
     const cached = this.historicalCache.get(cacheKey);
     if (cached) return cached;
-    const url = `${COINGECKO_BASE_URL}/coins/${providerAssetId}/market_chart?vs_currency=usd&days=${days}`;
+    if (!isCoinGeckoId(providerAssetId)) return [];
+    const url = `${COINGECKO_BASE_URL}/coins/${encodeURIComponent(providerAssetId)}/market_chart?vs_currency=usd&days=${days}`;
     try {
       const response = await this.rateLimitedFetch<CoinGeckoMarketChartResponse>(url);
       if (!Array.isArray(response.prices)) {
