@@ -191,7 +191,7 @@ Tickers repeat across classes (USDE, BTC): reuse catalog rows by identity, then 
 
 ### Broker Credentials
 
-`BrokerCredential` holds one read-only broker token per user and connector: AES-256-GCM, random IV, `userId`+connector as associated data, key `BROKER_TOKEN_KEY` (missing/malformed → feature off, server still starts). Only `services/brokers/credentialStore.ts` names the table; decrypt only in the connector call; never return or log a token (test-enforced). [Details](docs/plans/2026-12-01-read-only-broker-connectors.md#phase-2-step-2-what-was-built-and-decided).
+`BrokerCredential` holds one read-only broker token per user and connector: AES-256-GCM, random IV, `userId`+connector as associated data, key `BROKER_TOKEN_KEY` (missing/malformed → feature off, server still starts). Only `services/brokers/credentialStore.ts` names the table; decrypt only in the connector call; never return or log a token (test-enforced). [Details](docs/plans/2026-12-01-read-only-broker-connectors.md#phase-2-step-2-what-was-built-and-decided). Tiger: device login, read scopes only, refresh token + account sealed together, needs `TIGER_OAUTH_CLIENT_ID` ([details](docs/plans/2026-12-01-read-only-broker-connectors.md#phase-3-step-2-what-was-built-and-decided)).
 
 ### WebSocket CORS
 

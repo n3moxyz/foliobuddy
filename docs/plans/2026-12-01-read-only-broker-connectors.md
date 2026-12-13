@@ -232,7 +232,7 @@ Decision A is decided: the Flex token lives on the server. The owner approved th
 
 | Column           | Holds                                                                            |
 | ---------------- | -------------------------------------------------------------------------------- |
-| `connector`      | `ibkr-flex` (Tiger OAuth2 later)                                                 |
+| `connector`      | `ibkr-flex` or `tiger-oauth` (Phase 3 step 2)                                    |
 | `ciphertext`     | `BYTEA`: the encrypted token followed by the 16-byte GCM tag                     |
 | `iv`             | `BYTEA`: 12 random bytes, new on every save                                      |
 | `keyVersion`     | which key encrypted the row (now `1`)                                            |
@@ -345,7 +345,7 @@ Open:
 Phase 0 passed, so Phase 3 uses the OAuth2 path. The statement path stays a fallback: a Tiger parser next to the unit-trust parsers in `statementParsers/`, with the same linear-regex and size rules.
 
 1. ✅ **Done 2026-12-02.** `brokers/tigerOAuth.ts`: gateway reads (accounts, positions, prime_assets, filled_orders) with an access token → `BrokerSnapshot`. Fail closed on non-stock holdings, unknown markets, shorts and cash or securities that do not tally. → `tigerOAuth.test.ts` and `tigerSnapshot.test.ts`, with synthetic fixtures (`__tests__/helpers/tiger.ts`). Details below.
-2. Credential storage: the owner connects Tiger in Settings through the device flow, requesting only the read scopes. The backend stores the refresh token in Phase 2's credential table and refreshes access tokens itself. Settings shows "Reconnect Tiger" before the refresh token expires. Bind the credential to the Tiger account chosen at connect time.
+2. ✅ **Done 2026-12-14.** Credential storage: the owner connects Tiger in Settings through the device flow, requesting only the read scopes. The backend stores the refresh token in Phase 2's credential table and refreshes access tokens itself. Settings shows a reconnect-by date and warns before the refresh token expires. The credential is bound to the Tiger account chosen at connect time. Details below.
 3. Reconciliation: parameterize the storage location (with the Tiger contract-id and cash columns, a migration). → verify: a Tiger run changes only `storageLocation = 'Tiger'` rows, an IBKR run never touches them, and restore works.
 4. Verification against real replies, as Phase 2 step 3 does for Flex: preview Tiger snapshots without applying them. Start with the open items below.
 
@@ -408,8 +408,67 @@ Files under `packages/backend/src/services/brokers/`:
 - The account may not support every non-stock `sec_type`. If Tiger answers one of them with an error instead of an empty list, every sync gets a 502 until step 4 adjusts the list. That fails closed, but it blocks syncs.
 - Tiger's docs do not say how the gateway answers an expired bearer token. The connector refuses expired tokens itself. A different reply maps to `rejected` until a real one is seen.
 - `filled_orders` may filter by order creation time. A good-till-cancelled order placed before the window and filled inside it would be missing. Reconciliation then asks for review instead of closing the holding, so the risk is a review prompt, not a wrong write.
-- When Phase 2 step 2's `accountRef` lands, set it to the last 4 characters of the Tiger account, so a saved credential refuses another account.
+- ✅ Step 2 set `accountRef` to the last 4 characters of the Tiger account, so a saved credential refuses another account.
 - The connector imports `FlexRateLimiter` from `ibkrFlex.ts`. Once Phase 2 step 2 merges, move it to a broker-neutral file and name.
+
+#### Phase 3 step 2: what was built and decided
+
+Built 2026-12-14. The owner connects, checks and disconnects Tiger in Settings. Nothing here changes the portfolio: a check reads one snapshot, records a result code and drops the snapshot. Steps 3 and 4 use it.
+
+| File                 | Holds                                                                                    |
+| -------------------- | ---------------------------------------------------------------------------------------- |
+| `tigerAuth.ts`       | Tiger's OAuth2 endpoints: discovery, device login, token poll, refresh, revocation       |
+| `tigerLogin.ts`      | Device logins in progress (in memory): start, poll loop, cancel, failure codes           |
+| `tigerConnection.ts` | Wiring: saves an approved login, runs a check, disconnects                               |
+| `credentialStore.ts` | The Tiger rows: save, status, refresh-token rotation, fetch, delete (still the only one) |
+
+**No migration.** The Tiger row seals one JSON value: `{ v: 1, refreshToken, account }`. The gateway needs the whole account id, so it is encrypted with the token and never stored in plain text. `accountIdLast4` holds the last 4 characters, as for IBKR. `tokenLast4` is empty: the owner never sees or types a Tiger token. `expiresAt` is the reconnect-by date.
+
+**Setup.** Tiger needs two settings. A missing or malformed one turns Tiger off (`available: false`), and the server still starts.
+
+- `BROKER_TOKEN_KEY`, as for IBKR Flex.
+- `TIGER_OAUTH_CLIENT_ID`: the id of the public OAuth client FolioBuddy registered at Tiger. It is not a secret. `packages/backend/scripts/register-tiger-client.ts` registers the client (RFC 7591, device login and refresh grants, read scopes only) and prints the id. The client name appears on Tiger's consent screen. `sync-backend-env.yml` copies the repository variable to Coolify.
+
+**Routes** (`routes/brokers.ts`, behind Clerk `ensureUser` only, `Cache-Control: no-store`):
+
+| Route                 | Does                                                                              |
+| --------------------- | --------------------------------------------------------------------------------- |
+| `GET /tiger`          | Status: connected, account last 4, reconnect-by date, last result, check, login   |
+| `POST /tiger/login`   | Starts a device login, or answers with the one already waiting (202)              |
+| `DELETE /tiger/login` | Cancels a login in progress (204)                                                 |
+| `POST /tiger/test`    | Queues one Tiger read that checks the saved connection (202)                      |
+| `DELETE /tiger`       | Disconnect: deletes the row and revokes the token at Tiger. Answers `{ revoked }` |
+
+**Device login.**
+
+1. `POST /tiger/login` reads Tiger's discovery document and asks for a device code with the three read scopes. Settings gets the short user code and Tiger's approval link. The device code stays in server memory.
+2. The owner signs in to Tiger, opens the link, selects one account and approves. Settings lists these steps, with sign-in first (the Phase 0 finding).
+3. The server polls Tiger's token endpoint at Tiger's interval. `slow_down` adds 5 s. Up to 4 failed polls in a row (Tiger unreachable or busy) are retried, and the fifth ends the login. The login ends at Tiger's deadline.
+4. On approval the server checks the tokens, lists the accounts with one gateway call, seals and saves the credential, and queues a check.
+
+- **Discovery is pinned.** The issuer must be `https://openapi-oauth2.tigerfintech.com`, and each endpoint must be an HTTPS URL on that host. Redirects are refused, and replies are capped at 64 KB.
+- **Read-only, checked on every token.** The reply's `scope` and the access token's own claim must name read scopes only (the connector's allowlist). A token that fails is revoked at Tiger and never saved. A refresh is checked the same way.
+- **One account.** The login must cover exactly one live universal account. The gateway's `accounts` reply is narrowed by the access token's `accounts` claim when that claim is a plain list. The claim is read without verifying the token, so it can only narrow the list. Zero accounts gives `no-account`, and several give `multiple-accounts`: the owner starts again and selects one account on Tiger's consent screen. An account picker in Settings was not built, because it would keep live tokens in memory while the owner chooses.
+- **Reconnect keeps the account.** A login for another account changes nothing and answers `account-changed`. The save is a compare-and-set on the last 4 characters, then an insert that the primary key refuses. To connect another account, the owner disconnects first.
+- **Tokens nobody holds are revoked.** That covers a cancelled login whose tokens still arrive, a login that could not be saved, and a refresh token that arrives after a disconnect.
+- **Limits.** One login per user. A second start answers with the waiting login, so it asks Tiger for nothing. At most 20 logins wait at once. Failure codes stay 10 minutes. The state is in memory, so a restart drops logins in progress and the owner starts again.
+
+**Refresh and rotation.** Each check exchanges the refresh token for a 1-hour access token. Tiger may answer with a new refresh token. The store saves it before the connector runs, with `WHERE iv = <the IV that was read>`, so a reconnect or disconnect during the refresh wins. Checks run in their own queue (`tigerJobQueue`), one per user at a time, because two refreshes at once would make one fail. `POST /tiger/login` answers 409 while a check runs, and `POST /tiger/test` answers 409 while a login waits, so a reconnect never replaces the credential under a running refresh.
+
+**Reconnect-by date.** `expiresAt` is the login time plus the lifetime Tiger's reply states, or 15 days (Tiger's documented limit) when it states none. A refresh moves the date only when Tiger states a lifetime. Settings warns 5 days ahead. The date is advice: the result of a real refresh (`token-expired`) is what tells the owner to reconnect.
+
+**Disconnect.** The row is deleted first, then the refresh token is revoked at Tiger. When Tiger does not confirm, the route answers `revoked: false`, and Settings tells the owner to remove FolioBuddy under Authorized Applications in Tiger.
+
+**Settings** (`components/settings/TigerSettings.tsx`, `TigerPanels.tsx`, helpers in `lib/tiger.ts`). No token passes through the browser. The status polls every 5 s while a login waits or a check runs. The poll pauses while the tab is hidden (the owner is on Tiger's site), and the status is read once when the owner comes back. A login can wait 10 minutes, so a faster poll could use up the API rate limit (200 requests in 15 minutes). The approval link renders only as an HTTPS link, in a new tab. Each result code and each login failure code has its own next step. The dev demo still mocks no broker route.
+
+**Verified.** Unit tests cover the endpoints, the login manager, the store and the routes, each with planted secrets that must not reach a reply, a log or an error. `scripts/verify-broker-credentials.ts` checks the Tiger rows on real PostgreSQL in CI: sealed bytes, the primary-key refusal for another account, rotation and disconnect. Not verified: any call to Tiger itself. No client is registered yet, and the Phase 0 token expired.
+
+**Open, for step 4.**
+
+- The whole flow against Tiger: the device and token replies, whether Tiger rotates refresh tokens, whether a reply states the refresh lifetime, and what the `accounts` claim holds when the owner selects one account.
+- The 15-day lifetime. The Phase 0 check planned for 2026-12-17 cannot run, because that token expired. The first real connection answers it.
+- Whether Tiger's client registration expires.
+- A 5xx from a Tiger route shows the generic connection hint in Settings, as every other route does. The fixed Tiger text reaches the owner only for 4xx answers.
 
 ### Phase 4: demote the Codex path to a manual backup
 

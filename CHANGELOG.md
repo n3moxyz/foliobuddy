@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.75.0
+
+- Connect a Tiger Brokers account in Settings with read-only access. You approve the access on Tiger's site, so FolioBuddy never sees your Tiger password. FolioBuddy checks that it can read the account and shows the date to reconnect by. It does not change your portfolio from Tiger yet.
+- The Tiger connection stays off until the server has a Tiger client id.
+
 ## v1.74.0
 
 - Use IBKR's statement cost for each IBKR holding. The statement subtracts capital that a company paid back to its shareholders, which IBKR's live average price leaves in. A holding traded since the last statement keeps the live average until the next statement covers the trade. A statement cost within 0.1% of the live average is rounding, so the holding keeps the live average.
