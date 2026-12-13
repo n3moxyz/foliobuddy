@@ -21,7 +21,12 @@ import { flexJobQueue, tigerJobQueue } from '../services/brokers/flexJobQueue.js
 import { ibkrFlexCredentialSchema } from '../services/brokers/ibkrFlex.js';
 import { deleteStatementCosts } from '../services/brokers/statementCosts.js';
 import { tigerClientId } from '../services/brokers/tigerAuth.js';
-import { checkTiger, disconnectTiger, tigerLogins } from '../services/brokers/tigerConnection.js';
+import {
+  allowTigerCheck,
+  checkTiger,
+  disconnectTiger,
+  tigerLogins,
+} from '../services/brokers/tigerConnection.js';
 import { TigerOAuthError } from '../services/brokers/tigerOAuth.js';
 
 /**
@@ -52,6 +57,8 @@ const MESSAGES = {
   tigerLoginsFull: 'Too many Tiger logins are waiting. Try again in a few minutes.',
   tigerStarting: 'A Tiger login is already starting. Wait a moment.',
   tigerChecking: 'A Tiger check is running. Try again when it finishes.',
+  tigerLoginCooldown: 'You started a Tiger login a moment ago. Wait a few seconds.',
+  tigerCheckCooldown: 'Tiger was checked a moment ago. Wait half a minute.',
   tigerLoginWaiting: 'A Tiger login is waiting for approval. Finish or cancel it first.',
   body: 'FolioBuddy could not read this request.',
   failed: 'Broker connections are unavailable right now. Try again later.',
@@ -249,6 +256,7 @@ router.post(
     }
     if (started === 'full') throw new AppError(MESSAGES.tigerLoginsFull, 503);
     if (started === 'starting') throw new AppError(MESSAGES.tigerStarting, 409);
+    if (started === 'cooldown') throw new AppError(MESSAGES.tigerLoginCooldown, 429);
     res.status(202).json(await tigerStatus(userId));
   })
 );
@@ -258,7 +266,7 @@ router.delete(
   '/tiger/login',
   handle(async (req, res) => {
     requireTiger();
-    tigerLogins.cancel(req.userId!);
+    await tigerLogins.cancel(req.userId!);
     res.status(204).end();
   })
 );
@@ -273,6 +281,9 @@ router.post(
     // A reconnect in progress may replace the credential under this check. See the login route.
     if (tigerLogins.status(userId)?.state === 'pending')
       throw new AppError(MESSAGES.tigerLoginWaiting, 409);
+    // An answer for a check already queued costs Tiger nothing, so it needs no cooldown.
+    if (!tigerJobQueue.has(userId) && !allowTigerCheck(userId))
+      throw new AppError(MESSAGES.tigerCheckCooldown, 429);
     const outcome = tigerJobQueue.enqueue(userId, () => checkTiger(userId, keyring));
     if (outcome === 'full') throw new AppError(MESSAGES.tigerBusy, 503);
     res.status(202).json(await tigerStatus(userId));

@@ -202,6 +202,43 @@ describe('Tiger credentials', () => {
     for (const secret of [REFRESH, ROTATED, ACCESS, ACCOUNT]) expect(logged).not.toContain(secret);
   });
 
+  describe('token rotation races', () => {
+    const rotating = () =>
+      deps({ refresh: async () => ({ accessToken: ACCESS, refreshToken: ROTATED }) });
+
+    it('revokes the token it deleted when a check rotated it during the disconnect', async () => {
+      await store.saveTigerCredential(ALICE, tigerInput(), keyring);
+      // The disconnect reads the row, then a check rotates the token before the delete.
+      const { findUnique } = table.current!.delegate;
+      const real = findUnique.getMockImplementation()!;
+      findUnique.mockImplementationOnce(async (args) => {
+        const row = await real(args);
+        await store.fetchStoredTigerSnapshot(ALICE, keyring, rotating());
+        return row;
+      });
+      const revoke = vi.fn(async () => true);
+      expect(await store.deleteTigerCredential(ALICE, keyring, revoke)).toEqual({
+        deleted: true,
+        revoked: true,
+      });
+      expect(revoke.mock.calls).toEqual([[ROTATED]]);
+      expect(tigerRow()).toBeUndefined();
+    });
+
+    it('revokes a rotated token that could not be saved', async () => {
+      await store.saveTigerCredential(ALICE, tigerInput(), keyring);
+      table.current!.delegate.updateMany.mockImplementationOnce(async () => {
+        throw new Error(`database down ${ROTATED}`);
+      });
+      const tigerDeps = rotating();
+      expect(await store.fetchStoredTigerSnapshot(ALICE, keyring, tigerDeps)).toEqual({
+        result: 'error',
+      });
+      expect(tigerDeps.revoke.mock.calls).toEqual([[ROTATED]]);
+      expect(tigerDeps.connector.fetchSnapshot).not.toHaveBeenCalled();
+    });
+  });
+
   describe('saveTigerCredential', () => {
     it('seals the refresh token and the whole account id, and shows only the last 4', async () => {
       const status = await store.saveTigerCredential(ALICE, tigerInput(), keyring);
@@ -220,6 +257,22 @@ describe('Tiger credentials', () => {
       expect(inspect(status)).not.toContain(ACCOUNT);
       expect(await store.tigerCredentialStatus(ALICE)).toEqual(status);
       expect(await store.tigerCredentialStatus(BOB)).toBeNull();
+    });
+
+    it('revokes the refresh token a reconnect replaces, never the new one', async () => {
+      const revoke = vi.fn(async () => true);
+      await store.saveTigerCredential(ALICE, tigerInput(), keyring, revoke);
+      expect(revoke).not.toHaveBeenCalled();
+      await store.saveTigerCredential(ALICE, tigerInput(ROTATED), keyring, revoke);
+      expect(revoke.mock.calls).toEqual([[REFRESH]]);
+      // The same token again: nothing to revoke.
+      await store.saveTigerCredential(ALICE, tigerInput(ROTATED), keyring, revoke);
+      expect(revoke).toHaveBeenCalledTimes(1);
+      // A revocation that fails never fails the save.
+      revoke.mockRejectedValueOnce(new Error(`Tiger said ${ROTATED}`));
+      await expect(
+        store.saveTigerCredential(ALICE, tigerInput(), keyring, revoke)
+      ).resolves.toMatchObject({ accountIdLast4: '0001' });
     });
 
     it('lets a reconnect replace the token for the same account and clear the last result', async () => {

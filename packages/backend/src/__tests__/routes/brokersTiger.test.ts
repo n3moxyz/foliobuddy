@@ -47,7 +47,8 @@ vi.mock('../../services/brokers/tigerOAuth.js', async (importOriginal) => ({
 const { default: brokersRouter, brokersErrorHandler } = await import('../../routes/brokers.js');
 const { errorHandler } = await import('../../middleware/errorHandler.js');
 const { tigerJobQueue } = await import('../../services/brokers/flexJobQueue.js');
-const { tigerLogins } = await import('../../services/brokers/tigerConnection.js');
+const { tigerLogins, resetTigerCheckCooldown } =
+  await import('../../services/brokers/tigerConnection.js');
 const { TigerOAuthError } = await import('../../services/brokers/tigerOAuth.js');
 
 // Fictional values, distinctive so a leak anywhere is easy to find.
@@ -103,6 +104,9 @@ const heldPoll = () => new Promise((resolve) => held.push(resolve));
 async function connect(userId = ALICE) {
   record(await request(app).post(`${PATH}/login`).set(as(userId)).expect(202));
   await settle();
+  // A later login or check in the same test is past both cooldowns.
+  tigerLogins.resetCooldowns();
+  resetTigerCheckCooldown();
 }
 
 beforeEach(() => {
@@ -110,6 +114,8 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-12-14T02:00:00.000Z'));
   table.current = brokerCredentialTable();
+  tigerLogins.resetCooldowns();
+  resetTigerCheckCooldown();
   process.env.BROKER_TOKEN_KEY = randomBytes(32).toString('base64');
   process.env.TIGER_OAUTH_CLIENT_ID = CLIENT;
   mocks.startLogin.mockResolvedValue({
@@ -298,6 +304,16 @@ describe('login', () => {
     expect(mocks.revoke).toHaveBeenCalledWith(CLIENT, REFRESH);
   });
 
+  it('lets one user start one new login in the cooldown', async () => {
+    mocks.pollToken.mockImplementation(heldPoll);
+    record(await request(app).post(`${PATH}/login`).expect(202));
+    await request(app).delete(`${PATH}/login`).expect(204);
+    const response = record(await request(app).post(`${PATH}/login`).expect(429));
+    expect(response.body.error).toMatch(/Wait a few seconds/);
+    expect(mocks.startLogin).toHaveBeenCalledTimes(1);
+    record(await request(app).post(`${PATH}/login`).set(as(BOB)).expect(202));
+  });
+
   it('waits for a running check before a reconnect', async () => {
     await connect();
     let finish!: (value: unknown) => void;
@@ -335,6 +351,16 @@ describe('check', () => {
     const response = record(await request(app).post(`${PATH}/test`).expect(409));
     expect(response.body.error).toMatch(/login is waiting for approval/);
     expect(mocks.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets one user queue one check in the cooldown', async () => {
+    await connect();
+    record(await request(app).post(`${PATH}/test`).expect(202));
+    await settle();
+    const response = record(await request(app).post(`${PATH}/test`).expect(429));
+    expect(response.body.error).toMatch(/checked a moment ago/);
+    // The check after the login, and the one manual check.
+    expect(mocks.refresh).toHaveBeenCalledTimes(2);
   });
 
   it('checks only the caller’s own connection', async () => {

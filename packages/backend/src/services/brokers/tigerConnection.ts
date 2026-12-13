@@ -43,13 +43,17 @@ export async function checkTiger(userId: string, keyring: BrokerKeyring): Promis
  */
 export async function completeTigerLogin(
   userId: string,
-  grant: TigerGrant
-): Promise<'ok' | TigerLoginFailure> {
+  grant: TigerGrant,
+  current: () => boolean = () => true
+): Promise<'ok' | 'cancelled' | TigerLoginFailure> {
   const keyring = brokerKeyring();
-  if (!keyring) return 'error';
+  const clientId = tigerClientId();
+  if (!keyring || !clientId) return 'error';
   const accounts = await listTigerLiveAccounts(grant.accessToken);
   if (accounts.length === 0) return 'no-account';
   if (accounts.length > 1) return 'multiple-accounts';
+  // The gateway call can take a while. A login cancelled meanwhile is not saved.
+  if (!current()) return 'cancelled';
   const saved = await saveTigerCredential(
     userId,
     {
@@ -57,7 +61,9 @@ export async function completeTigerLogin(
       account: accounts[0],
       expiresAt: new Date(Date.now() + (grant.refreshLifetimeMs ?? TIGER_REFRESH_LIFETIME_MS)),
     },
-    keyring
+    keyring,
+    // A reconnect replaces the refresh token. The old one is revoked, not left to expire.
+    (refreshToken) => revokeTigerRefreshToken(clientId, refreshToken)
   );
   if (saved === 'account-changed') return 'account-changed';
   // Check the new connection at once. A full queue only delays it: the owner can check later.
@@ -77,12 +83,28 @@ export const tigerLogins = new TigerLoginManager({
   },
 });
 
+/** One user queues at most one manual check in this time: a check makes about 15 Tiger calls. */
+export const TIGER_CHECK_COOLDOWN_MS = 30_000;
+const lastCheck = new Map<string, number>();
+
+/** True when the user may queue a manual check now. Records the check when it may. */
+export function allowTigerCheck(userId: string, now = Date.now()): boolean {
+  for (const [id, at] of lastCheck) if (now - at >= TIGER_CHECK_COOLDOWN_MS) lastCheck.delete(id);
+  if (lastCheck.has(userId)) return false;
+  lastCheck.set(userId, now);
+  return true;
+}
+
+/** For tests. */
+export const resetTigerCheckCooldown = () => lastCheck.clear();
+
 /** Stops any login in progress, deletes the saved credential and revokes it at Tiger. */
 export async function disconnectTiger(
   userId: string,
   keyring: BrokerKeyring
 ): Promise<{ deleted: boolean; revoked: boolean }> {
-  tigerLogins.cancel(userId);
+  // Waits for a save already in flight, so the delete below removes what it saved.
+  await tigerLogins.cancel(userId);
   const clientId = tigerClientId();
   return deleteTigerCredential(userId, keyring, (refreshToken) =>
     clientId ? revokeTigerRefreshToken(clientId, refreshToken) : Promise.resolve(false)

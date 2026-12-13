@@ -343,15 +343,39 @@ function openTigerSecret(
 const isDuplicateRow = (error: unknown) =>
   typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'P2002';
 
+/** Rows that change under a write are read again this many times before the write gives up. */
+const MAX_WRITE_ATTEMPTS = 3;
+const SECRET_FIELDS = { ciphertext: true, iv: true, keyVersion: true } as const;
+
+/** Revokes the refresh token a replaced or deleted row held. Never throws. */
+async function revokeSealed(
+  userId: string,
+  keyring: BrokerKeyring,
+  row: { ciphertext: Uint8Array; iv: Uint8Array; keyVersion: number },
+  revoke: (refreshToken: string) => Promise<boolean>,
+  keep?: string
+): Promise<boolean> {
+  try {
+    const { refreshToken } = openTigerSecret(userId, keyring, row);
+    if (refreshToken === keep) return true;
+    return await revoke(refreshToken);
+  } catch {
+    // No cause: the error could come from a call that held the token.
+    return false;
+  }
+}
+
 /**
  * Encrypts and saves a Tiger login. A reconnect replaces the refresh token and must read
  * the same account: a login for another account changes nothing and answers
  * `account-changed`. To connect another account, the user disconnects first.
+ * The refresh token a reconnect replaces is revoked at Tiger (best effort).
  */
 export async function saveTigerCredential(
   userId: string,
   input: TigerCredentialInput,
-  keyring: BrokerKeyring
+  keyring: BrokerKeyring,
+  revoke?: (refreshToken: string) => Promise<boolean>
 ): Promise<TigerStatus | 'account-changed'> {
   const accountIdLast4 = input.account.slice(-4);
   const fields = {
@@ -364,31 +388,45 @@ export async function saveTigerCredential(
     lastResult: null,
     lastResultAt: null,
   };
-  // Compare-and-set on the account: a reconnect only ever updates a row for this account.
-  const { count } = await prisma.brokerCredential.updateMany({
-    where: { userId, connector: TIGER_OAUTH, accountIdLast4 },
-    data: fields,
-  });
-  if (count === 0) {
-    try {
-      await prisma.brokerCredential.create({
-        // Tiger shows no part of a token: the owner never sees or types one.
-        data: { userId, connector: TIGER_OAUTH, tokenLast4: '', accountIdLast4, ...fields },
-        select: { userId: true },
-      });
-    } catch (error) {
-      // The user already has a Tiger row, and it reads another account.
-      if (isDuplicateRow(error)) return 'account-changed';
-      throw error;
-    }
-  }
-  return {
+  const saved: TigerStatus = {
     connector: TIGER_OAUTH,
     accountIdLast4,
     expiresOn: input.expiresAt.toISOString().slice(0, 10),
     lastResult: null,
     lastResultAt: null,
   };
+  for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
+    const old = await prisma.brokerCredential.findUnique({
+      where: rowKey(userId, TIGER_OAUTH),
+      select: { ...SECRET_FIELDS, accountIdLast4: true },
+    });
+    if (!old) {
+      try {
+        await prisma.brokerCredential.create({
+          // Tiger shows no part of a token: the owner never sees or types one.
+          data: { userId, connector: TIGER_OAUTH, tokenLast4: '', accountIdLast4, ...fields },
+          select: { userId: true },
+        });
+        return saved;
+      } catch (error) {
+        // A row appeared meanwhile. Read it and decide again.
+        if (isDuplicateRow(error)) continue;
+        throw error;
+      }
+    }
+    if (old.accountIdLast4 !== accountIdLast4) return 'account-changed';
+    // Compare-and-set on the row that was read, so the token revoked below is the token
+    // this write replaced.
+    const { count } = await prisma.brokerCredential.updateMany({
+      where: { userId, connector: TIGER_OAUTH, accountIdLast4, iv: Buffer.from(old.iv) },
+      data: fields,
+    });
+    if (count === 0) continue;
+    if (revoke) await revokeSealed(userId, keyring, old, revoke, input.refreshToken);
+    return saved;
+  }
+  // The row kept changing under this write. The caller revokes the unsaved login.
+  throw new AppError('The Tiger connection could not be saved.', 503);
 }
 
 export async function tigerCredentialStatus(userId: string): Promise<TigerStatus | null> {
@@ -402,28 +440,30 @@ export async function tigerCredentialStatus(userId: string): Promise<TigerStatus
 /**
  * Deletes the user's Tiger credential, then asks Tiger to revoke its refresh token.
  * `revoked` is false when Tiger did not confirm it, or the saved value could not be read.
- * The row is deleted first, so a slow or failing revocation never keeps it.
+ * The row is deleted first, so a slow or failing revocation never keeps it. The delete
+ * names the IV that was read: a check can replace the refresh token at any time, and the
+ * token revoked here must be the token that was deleted.
  */
 export async function deleteTigerCredential(
   userId: string,
   keyring: BrokerKeyring,
   revoke: (refreshToken: string) => Promise<boolean>
 ): Promise<{ deleted: boolean; revoked: boolean }> {
-  const row = await prisma.brokerCredential.findUnique({
-    where: rowKey(userId, TIGER_OAUTH),
-    select: { ciphertext: true, iv: true, keyVersion: true },
-  });
-  if (!row) return { deleted: false, revoked: false };
-  await prisma.brokerCredential.deleteMany({ where: { userId, connector: TIGER_OAUTH } });
-  try {
-    return {
-      deleted: true,
-      revoked: await revoke(openTigerSecret(userId, keyring, row).refreshToken),
-    };
-  } catch {
-    // No cause: the error could come from a call that held the token.
-    return { deleted: true, revoked: false };
+  for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
+    const row = await prisma.brokerCredential.findUnique({
+      where: rowKey(userId, TIGER_OAUTH),
+      select: SECRET_FIELDS,
+    });
+    if (!row) return { deleted: false, revoked: false };
+    const { count } = await prisma.brokerCredential.deleteMany({
+      where: { userId, connector: TIGER_OAUTH, iv: Buffer.from(row.iv) },
+    });
+    if (count > 0)
+      return { deleted: true, revoked: await revokeSealed(userId, keyring, row, revoke) };
   }
+  // The row kept changing. Delete whatever is there: its token cannot be named for Tiger.
+  await prisma.brokerCredential.deleteMany({ where: { userId, connector: TIGER_OAUTH } });
+  return { deleted: true, revoked: false };
 }
 
 /**
@@ -496,7 +536,12 @@ export async function fetchStoredTigerSnapshot(
         iv,
         { ...secret, refreshToken: grant.refreshToken },
         expiresAt
-      );
+      ).catch(async (error: unknown) => {
+        // The new token could not be saved, and Tiger may have ended the old one. Revoke
+        // the new one, so no live token exists that no row holds.
+        await deps.revoke(grant.refreshToken).catch(() => false);
+        throw error;
+      });
       if (!next) {
         // Reconnected or disconnected meanwhile: nothing holds this token, so revoke it.
         await deps.revoke(grant.refreshToken).catch(() => false);

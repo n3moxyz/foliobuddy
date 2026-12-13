@@ -11,6 +11,7 @@ import {
   TIGER_LOGIN_FAILURE_TTL_MS,
   TigerLoginManager,
   type TigerLoginFailure,
+  TIGER_LOGIN_START_COOLDOWN_MS,
 } from '../services/brokers/tigerLogin.js';
 import { TigerOAuthError } from '../services/brokers/tigerOAuth.js';
 
@@ -91,7 +92,7 @@ describe('TigerLoginManager', () => {
     await h.manager.idle();
     expect(h.sleeps).toEqual([5_000, 5_000, 5_000]);
     expect(h.deps.poll).toHaveBeenCalledWith(login(), CLIENT);
-    expect(h.deps.complete).toHaveBeenCalledWith(ALICE, GRANT);
+    expect(h.deps.complete).toHaveBeenCalledWith(ALICE, GRANT, expect.any(Function));
     expect(h.deps.revoke).not.toHaveBeenCalled();
     expect(h.manager.status(ALICE)).toBeNull();
   });
@@ -135,7 +136,8 @@ describe('TigerLoginManager', () => {
     h.deps.start.mockRejectedValueOnce(tigerError('unavailable'));
     await expect(h.manager.start(ALICE, CLIENT)).rejects.toMatchObject({ reason: 'unavailable' });
     expect(h.manager.status(ALICE)).toBeNull();
-    // The failed start leaves nothing behind, so the next one runs.
+    // The failed start leaves nothing behind, so the next one runs after the cooldown.
+    h.advance(TIGER_LOGIN_START_COOLDOWN_MS);
     h.deps.poll.mockResolvedValueOnce(granted);
     expect(await h.manager.start(ALICE, CLIENT)).toMatchObject({ state: 'pending' });
     await h.manager.idle();
@@ -200,6 +202,7 @@ describe('TigerLoginManager', () => {
     expect(h.manager.status(ALICE)).toEqual({ state: 'failed', reason: 'error' });
 
     h.deps.complete.mockRejectedValueOnce(tigerError('forbidden'));
+    h.advance(TIGER_LOGIN_START_COOLDOWN_MS);
     await h.manager.start(ALICE, CLIENT);
     await h.manager.idle();
     expect(h.manager.status(ALICE)).toEqual({ state: 'failed', reason: 'forbidden' });
@@ -216,6 +219,66 @@ describe('TigerLoginManager', () => {
     expect(h.deps.complete).not.toHaveBeenCalled();
     expect(h.deps.revoke).toHaveBeenCalledWith(CLIENT, REFRESH);
     expect(h.manager.status(ALICE)).toBeNull();
+  });
+
+  it('saves nothing when the cancel arrives while the login is being saved', async () => {
+    const h = harness([granted]);
+    // The real save checks `current` right before it writes.
+    h.deps.complete.mockImplementationOnce((async (
+      _userId: string,
+      _grant: unknown,
+      current: () => boolean
+    ) => {
+      const cancelled = h.manager.cancel(ALICE);
+      const outcome = current() ? 'ok' : 'cancelled';
+      void cancelled;
+      return outcome;
+    }) as never);
+    await h.manager.start(ALICE, CLIENT);
+    await h.manager.idle();
+    expect(h.deps.revoke).toHaveBeenCalledWith(CLIENT, REFRESH);
+    expect(h.manager.status(ALICE)).toBeNull();
+  });
+
+  it('makes a cancel wait for a save already in flight', async () => {
+    const h = harness([granted]);
+    let release!: () => void;
+    h.deps.complete.mockImplementationOnce(
+      () => new Promise((resolve) => (release = () => resolve('ok')))
+    );
+    await h.manager.start(ALICE, CLIENT);
+    await vi.waitFor(() => expect(h.deps.complete).toHaveBeenCalled());
+    let done = false;
+    const cancelled = h.manager.cancel(ALICE).then(() => (done = true));
+    await Promise.resolve();
+    expect(done).toBe(false);
+    release();
+    await cancelled;
+    expect(done).toBe(true);
+  });
+
+  it('drops a login cancelled while Tiger was still answering the start', async () => {
+    const h = harness([]);
+    h.deps.start.mockImplementationOnce(async () => {
+      void h.manager.cancel(ALICE);
+      return login();
+    });
+    expect(await h.manager.start(ALICE, CLIENT)).toBe('cancelled');
+    await h.manager.idle();
+    expect(h.manager.status(ALICE)).toBeNull();
+    expect(h.deps.poll).not.toHaveBeenCalled();
+  });
+
+  it('lets one user start only one new login in the cooldown', async () => {
+    const h = harness([]);
+    h.deps.poll.mockImplementation(() => new Promise<TigerDevicePoll>(() => undefined));
+    await h.manager.start(ALICE, CLIENT);
+    await h.manager.cancel(ALICE);
+    expect(await h.manager.start(ALICE, CLIENT)).toBe('cooldown');
+    expect(await h.manager.start(BOB, CLIENT)).toMatchObject({ state: 'pending' });
+    h.advance(TIGER_LOGIN_START_COOLDOWN_MS);
+    expect(await h.manager.start(ALICE, CLIENT)).toMatchObject({ state: 'pending' });
+    expect(h.deps.start).toHaveBeenCalledTimes(3);
   });
 
   it('stops polling a cancelled login and leaves no failure', async () => {

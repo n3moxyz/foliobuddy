@@ -17,6 +17,8 @@ export const TIGER_LOGIN_FAILURE_TTL_MS = 10 * 60_000;
 const SLOW_DOWN_MS = 5_000;
 /** Polls that fail in a row (Tiger unreachable or busy) before the login gives up. */
 const MAX_POLL_FAILURES = 5;
+/** One user starts at most one new login in this time, so no one makes the server flood Tiger. */
+export const TIGER_LOGIN_START_COOLDOWN_MS = 15_000;
 
 /** Why a login did not connect. Fixed codes only, never broker text. */
 export type TigerLoginFailure =
@@ -30,13 +32,21 @@ export type TigerLoginView =
   | { state: 'pending'; userCode: string; verificationUri: string; expiresAt: string }
   | { state: 'failed'; reason: TigerLoginFailure };
 
-export type TigerLoginStart = TigerLoginView | 'full' | 'starting';
+export type TigerLoginStart = TigerLoginView | 'full' | 'starting' | 'cooldown' | 'cancelled';
 
 export interface TigerLoginDeps {
   start(clientId: string): Promise<TigerDeviceLogin>;
   poll(login: TigerDeviceLogin, clientId: string): Promise<TigerDevicePoll>;
-  /** Saves an approved login. Anything but `ok` means nothing was saved. */
-  complete(userId: string, grant: TigerGrant): Promise<'ok' | TigerLoginFailure>;
+  /**
+   * Saves an approved login. Anything but `ok` means nothing was saved. `current` turns
+   * false when the user cancels: `complete` checks it right before it saves, and answers
+   * `cancelled` without saving.
+   */
+  complete(
+    userId: string,
+    grant: TigerGrant,
+    current: () => boolean
+  ): Promise<'ok' | 'cancelled' | TigerLoginFailure>;
   /** Revokes the tokens of a login that was cancelled or could not be saved. */
   revoke(clientId: string, refreshToken: string): Promise<boolean>;
   clock: { now(): number; sleep(ms: number): Promise<void> };
@@ -53,8 +63,12 @@ const isTransient = (reason: TigerLoginFailure) =>
 
 export class TigerLoginManager {
   private readonly entries = new Map<string, Entry>();
-  private readonly starting = new Set<string>();
+  /** Starts in flight. A cancel removes the marker, and the start then drops its login. */
+  private readonly starting = new Map<string, symbol>();
   private readonly running = new Set<Promise<void>>();
+  /** Saves in flight. A cancel waits for them, so a disconnect deletes what they saved. */
+  private readonly completing = new Map<string, Promise<void>>();
+  private readonly lastStart = new Map<string, number>();
 
   constructor(
     private readonly deps: TigerLoginDeps,
@@ -83,17 +97,26 @@ export class TigerLoginManager {
   /**
    * Starts a device login, or returns the one already waiting for approval. `full` means
    * too many logins are waiting. `starting` means this user's start is still in flight.
+   * `cooldown` means this user started a login a moment ago. `cancelled` means the user
+   * cancelled while Tiger was answering.
    */
   async start(userId: string, clientId: string): Promise<TigerLoginStart> {
     const current = this.status(userId);
     if (current?.state === 'pending') return current;
     if (this.starting.has(userId)) return 'starting';
     this.forgetExpired();
+    const now = this.deps.clock.now();
+    if (now - (this.lastStart.get(userId) ?? -Infinity) < TIGER_LOGIN_START_COOLDOWN_MS)
+      return 'cooldown';
     if (this.pendingCount() + this.starting.size >= this.limit) return 'full';
-    this.starting.add(userId);
+    this.lastStart.set(userId, now);
+    const marker = Symbol('start');
+    this.starting.set(userId, marker);
     let entry: Entry & { state: 'pending' };
     try {
       const login = await this.deps.start(clientId);
+      // Cancelled while Tiger answered. The device code is never polled, so it just expires.
+      if (this.starting.get(userId) !== marker) return 'cancelled';
       entry = {
         state: 'pending',
         clientId,
@@ -101,7 +124,7 @@ export class TigerLoginManager {
         deadline: this.deps.clock.now() + login.expiresInMs,
       };
     } finally {
-      this.starting.delete(userId);
+      if (this.starting.get(userId) === marker) this.starting.delete(userId);
     }
     this.entries.set(userId, entry);
     const run = this.run(userId, entry).finally(() => this.running.delete(run));
@@ -109,9 +132,19 @@ export class TigerLoginManager {
     return this.status(userId)!;
   }
 
-  /** Stops the user's login. Tokens that still arrive for it are revoked, never saved. */
-  cancel(userId: string): void {
+  /**
+   * Stops the user's login. Tokens that still arrive for it are revoked, never saved.
+   * Resolves after any save already in flight has finished, so the caller sees its result.
+   */
+  async cancel(userId: string): Promise<void> {
     this.entries.delete(userId);
+    this.starting.delete(userId);
+    await this.completing.get(userId);
+  }
+
+  /** For tests. */
+  resetCooldowns(): void {
+    this.lastStart.clear();
   }
 
   /** Resolves once every login started so far has finished. For tests. */
@@ -127,6 +160,9 @@ export class TigerLoginManager {
 
   private forgetExpired(): void {
     for (const userId of [...this.entries.keys()]) this.status(userId);
+    const now = this.deps.clock.now();
+    for (const [userId, at] of this.lastStart)
+      if (now - at >= TIGER_LOGIN_START_COOLDOWN_MS) this.lastStart.delete(userId);
   }
 
   private fail(userId: string, entry: Entry, reason: TigerLoginFailure): void {
@@ -162,7 +198,13 @@ export class TigerLoginManager {
         }
         if (poll.status === 'slow-down') intervalMs += SLOW_DOWN_MS;
         if (poll.status !== 'granted') continue;
-        return await this.finish(userId, entry, poll.grant, current);
+        const finishing = this.finish(userId, entry, poll.grant, current);
+        this.completing.set(userId, finishing);
+        try {
+          return await finishing;
+        } finally {
+          if (this.completing.get(userId) === finishing) this.completing.delete(userId);
+        }
       }
     } catch (error) {
       // The class name only: a message could quote a request or a reply.
@@ -181,7 +223,7 @@ export class TigerLoginManager {
   ): Promise<void> {
     let outcome: 'ok' | TigerLoginFailure | 'cancelled' = 'cancelled';
     try {
-      if (current()) outcome = await this.deps.complete(userId, grant);
+      if (current()) outcome = await this.deps.complete(userId, grant, current);
     } catch (error) {
       outcome = failureOf(error);
     }
