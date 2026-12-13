@@ -148,6 +148,8 @@ Global express-rate-limit on `/api`: 200 req/15 min, override `RATE_LIMIT_MAX` (
 
 Catalog caps: every asset-writing route MUST Zod-validate trimmed `name` ≤ `MAX_ASSET_NAME_LENGTH` (200), `symbol` ≤ 20 (manual/provider) or `MAX_ASSET_SYMBOL_LENGTH` (40: unit trust/CoinGecko/bulk); names feed regex. Shared + backend constants (`domain:check`).
 
+Input safety ([runbook](docs/solutions/2026-12-14-security-audit-input-validation.md)): rendered links need `httpUrlSchema`, never `z.string().url()` alone (accepts `javascript:`); numeric fields need `.finite()` (JSON `1e999` = Infinity); encode + validate ids entering outbound URLs (`isCoinGeckoId`); routes that call providers or write data need `ensureUser` (`/prices/refresh`, `/prices/historical`).
+
 ### Pagination (Backend)
 
 Trades/snapshots: optional `?page=1&limit=50`; no `page` → full array. Use `parsePagination()`/`paginatedResponse()` (`src/lib/pagination.ts`); preserve compatibility, clamp offset to Postgres's safe integer range. Numeric/date queries MUST use `parseBoundedIntegerQuery()`/`parseDateQuery()` (`src/lib/queryParams.ts`): reject partial/repeated/non-finite/fractional/impossible-calendar inputs; cap history/limit work before Prisma/providers.
