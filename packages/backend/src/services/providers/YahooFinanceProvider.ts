@@ -540,7 +540,8 @@ export class YahooFinanceProvider implements AssetPriceProvider {
       const rawItems = (res.news ?? []) as YahooSearchNewsItem[];
       const items: ProviderNewsItem[] = [];
       for (const raw of rawItems) {
-        if (!raw.title || !raw.link) continue;
+        // The app renders this as a link: only web links, never `javascript:`.
+        if (!raw.title || !raw.link || !/^https?:\/\//i.test(raw.link)) continue;
         items.push({
           id: raw.uuid || raw.link,
           title: raw.title,

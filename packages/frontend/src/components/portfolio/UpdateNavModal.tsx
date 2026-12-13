@@ -104,7 +104,7 @@ export function UpdateNavModal({ asset, open, onClose }: UpdateNavModalProps) {
               <Label htmlFor="nav-price" className="text-sm">
                 NAV ({asset?.nativeCurrency ?? 'USD'})
               </Label>
-              {asset?.factsheetUrl && (
+              {asset?.factsheetUrl && /^https?:\/\//i.test(asset.factsheetUrl) && (
                 <a
                   href={asset.factsheetUrl}
                   target="_blank"

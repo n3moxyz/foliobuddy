@@ -3188,6 +3188,16 @@ Four things were less obvious than the encryption:
 - **A missing key turns a feature off, not the server.** Zod checks the key at boot. A short, hex or placeholder key logs a warning, the status route says `available: false`, and nothing touches the table. The sandbox blanks the key on purpose, so it can never read real credentials.
 - **Sentry keeps request bodies unless told not to.** The Node SDK copies each incoming request body onto error events. It is like a security camera that also photocopies every letter handed to the front desk. A security review caught it before merge: a save that failed after reading its body would have sent the token to Sentry. The broker paths now opt out in `lib/sentry.ts`. A test runs the real SDK, and it fails with the token in the event when the opt-out is removed. Lesson: check what your error reporter collects by default, not only what your code sends it.
 
+## A security audit of the usual suspects (14 December 2026)
+
+We ran a 14-point audit (access control, IDOR, secrets, payments, uploads, XSS, SQL injection). Ownership checks, raw SQL, secrets and the IBKR/broker flows all held up. Three things did not, and each one is a "the validator said yes" story:
+
+- **`z.string().url()` is not a link check.** It accepts `javascript:alert(1)`. The unit-trust `factsheetUrl` lives on a shared catalog row and renders as a link for every holder, so one user could plant a script link for another. Links that the app renders must be checked for `http:`/`https:`.
+- **`z.number()` accepts Infinity.** JSON has no Infinity, but `1e999` parses to it. Money and quantity fields now use `.finite()`.
+- **An id that goes into a URL is part of the URL.** CoinGecko ids went into `?ids=a,b,c` raw. One catalog row with `#` in its id cut off the rest of the query and failed the price batch for every coin in it. The provider now checks and encodes ids.
+
+Lesson: a schema that parses is not a schema that is safe for where the value goes next (a link, a float column, a URL). Tests: `inputHardening.test.ts`, `CoinGeckoProvider.test.ts`.
+
 ## Logging in to a broker without ever holding the password (14 December 2026)
 
 Phase 3 step 2 connects Tiger with an OAuth2 device login. Think of a hotel TV that shows a short code: you type the code on your phone, where you are already signed in, and the TV gets access. FolioBuddy is the TV. The owner approves on Tiger's own site, so FolioBuddy never sees the Tiger password. The server then holds a refresh token, sealed in the same `BrokerCredential` table as the IBKR Flex token.

@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.75.1
+
+- Security: a fund's factsheet link must be a web link. Before, a signed-in user could save a script link on a shared fund.
+- Security: refreshing prices and loading benchmark price history now need a sign-in.
+- Security: a malformed coin id can no longer stop price updates for other coins.
+- Reject numbers too large to store in trades, positions, investors and snapshots.
+- Statement import refuses a file that is not a PDF.
+
 ## v1.75.0
 
 - Connect a Tiger Brokers account in Settings with read-only access. You approve the access on Tiger's site, so FolioBuddy never sees your Tiger password. FolioBuddy checks that it can read the account and shows the date to reconnect by. It does not change your portfolio from Tiger yet.

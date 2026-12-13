@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { prisma } from '../lib/prisma.js';
 import { priceService } from '../services/priceService.js';
 import { AppError } from '../middleware/errorHandler.js';
+import { ensureUser } from '../middleware/auth.js';
 import type { ProviderName } from '../services/providers/types.js';
 import { MAX_HISTORICAL_DAYS } from '../lib/constants.js';
 import { parseBoundedIntegerQuery } from '../lib/queryParams.js';
@@ -31,8 +32,9 @@ router.get('/current', async (req, res, next) => {
   }
 });
 
-// POST /api/prices/refresh - Refresh all asset prices
-router.post('/refresh', async (req, res, next) => {
+// POST /api/prices/refresh - Refresh all asset prices (sign-in required: it calls
+// the price providers for every asset and rewrites every position value).
+router.post('/refresh', ensureUser, async (req, res, next) => {
   try {
     const result = await priceService.refreshAllPrices();
     await priceService.updatePositionValues();
@@ -75,7 +77,8 @@ router.get('/history/:assetId', async (req, res, next) => {
 });
 
 // GET /api/prices/historical/:providerAssetId - Get historical prices from a price provider
-router.get('/historical/:providerAssetId', async (req, res, next) => {
+// (sign-in required: each call can spend the server's provider quota).
+router.get('/historical/:providerAssetId', ensureUser, async (req, res, next) => {
   try {
     const { providerAssetId } = req.params;
     const days = parseBoundedIntegerQuery(req.query.days, {

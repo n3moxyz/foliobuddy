@@ -38,6 +38,40 @@ describe('CoinGeckoProvider adversarial behavior', () => {
     vi.useRealTimers();
   });
 
+  it('keeps one malformed catalog id from failing the price batch for other coins', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(response({ bitcoin: { usd: 60_000 } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const prices = await new CoinGeckoProvider().getPrices([
+      'bitcoin',
+      'zz#',
+      'a&vs_currencies=eur',
+      'a,b',
+      '../../key',
+      '..',
+      'x'.repeat(200),
+    ]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toContain(
+      '/simple/price?ids=bitcoin&vs_currencies=usd'
+    );
+    expect(prices).toEqual(new Map([['bitcoin', { priceUsd: 60_000 }]]));
+  });
+
+  it.each(['../../key', '..', 'bitcoin/../../ping', 'zz#', 'a?b=c'])(
+    'never sends the malformed id %s to CoinGecko',
+    async (id) => {
+      const fetchMock = vi.fn().mockResolvedValue(response({}));
+      vi.stubGlobal('fetch', fetchMock);
+      const provider = new CoinGeckoProvider();
+
+      expect(await provider.getHistoricalPrices(id, 30)).toEqual([]);
+      expect(await provider.getDirectPrice(id)).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
+  );
+
   it('deduplicates IDs before batching and ignores corrupted price values', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       response({

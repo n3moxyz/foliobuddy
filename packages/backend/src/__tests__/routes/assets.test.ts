@@ -1149,6 +1149,20 @@ describe('PATCH /api/assets/:id/nav', () => {
 describe('POST /api/assets/parse-unit-trust-statement', () => {
   const PDF = Buffer.from('%PDF-1.7');
 
+  it.each([
+    ['an HTML page', '<html><script>alert(1)</script></html>'],
+    ['a Windows executable', 'MZ\u0090\u0000 This program cannot be run in DOS mode'],
+    ['a ZIP archive', 'PK\u0003\u0004 statement.pdf'],
+  ])('rejects %s sent as a PDF before reading it', async (_label, content) => {
+    const res = await request(app)
+      .post('/api/assets/parse-unit-trust-statement')
+      .set('Content-Type', 'application/pdf')
+      .send(Buffer.from(content));
+
+    expect(res.status).toBe(415);
+    expect(mockExtractPdfText).not.toHaveBeenCalled();
+  });
+
   function uploadPdf() {
     return request(app)
       .post('/api/assets/parse-unit-trust-statement')

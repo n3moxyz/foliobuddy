@@ -12,7 +12,7 @@ const router = Router();
 const createInvestorSchema = z.object({
   name: z.string().trim().min(1),
   stakePercentage: z.number().min(0).max(100).optional(), // Optional - will auto-calculate as remainder
-  initialCapital: z.number().min(0).default(0),
+  initialCapital: z.number().finite().min(0).default(0),
   joinDate: z
     .string()
     .refine(isValidDateInput, 'Invalid join date')
