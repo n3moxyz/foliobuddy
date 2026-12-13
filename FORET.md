@@ -3198,6 +3198,13 @@ We ran a 14-point audit (access control, IDOR, secrets, payments, uploads, XSS, 
 
 Lesson: a schema that parses is not a schema that is safe for where the value goes next (a link, a float column, a URL). Tests: `inputHardening.test.ts`, `CoinGeckoProvider.test.ts`.
 
+Two follow-ups from the same session:
+
+- **Two price routes answered strangers.** `POST /prices/refresh` and `GET /prices/historical/:id` had no sign-in check. Nobody's data leaked, but anyone could make the server rewrite every position value or spend our CoinGecko quota. They now need a sign-in. The test was simple: call the route signed out and expect 401, then click the real button signed in and expect 200. A route that only reads stored public data (`/prices/current`, `/fx/rates`) can stay open. A route that calls a provider or writes data cannot.
+- **A real scanner beats hand-written patterns.** The first history scan used about 15 regexes. We then installed gitleaks (`brew install gitleaks`) and ran `gitleaks git --log-opts="--all" --redact .`. It found nothing, which is the result we wanted with more confidence behind it.
+
+Runbook: `docs/solutions/2026-12-14-security-audit-input-validation.md`.
+
 ## Logging in to a broker without ever holding the password (14 December 2026)
 
 Phase 3 step 2 connects Tiger with an OAuth2 device login. Think of a hotel TV that shows a short code: you type the code on your phone, where you are already signed in, and the TV gets access. FolioBuddy is the TV. The owner approves on Tiger's own site, so FolioBuddy never sees the Tiger password. The server then holds a refresh token, sealed in the same `BrokerCredential` table as the IBKR Flex token.
