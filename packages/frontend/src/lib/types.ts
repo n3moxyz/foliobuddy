@@ -141,6 +141,31 @@ export interface IbkrFlexStatus {
   lastResultAt?: string | null;
 }
 
+/** A Tiger device login the server is running. The short code and Tiger's link only. */
+export type TigerLogin =
+  | { state: 'pending'; userCode: string; verificationUri: string; expiresAt: string }
+  /** `reason` is a fixed code naming why the last login did not connect. */
+  | { state: 'failed'; reason: string };
+
+/**
+ * `GET /brokers/tiger`: the user's read-only Tiger connection. No response ever returns a
+ * token: only the account's last 4 characters, the reconnect-by date and the last check.
+ */
+export interface TigerStatus {
+  /** False when the server has no broker key or no Tiger client id, so Tiger is off. */
+  available: boolean;
+  connected?: boolean;
+  /** A check is queued or running on the server. */
+  testing?: boolean;
+  accountIdLast4?: string | null;
+  /** `YYYY-MM-DD`: Tiger ends the access around this date unless the user reconnects. */
+  expiresOn?: string | null;
+  /** `ok`, or a fixed code naming why the last check failed. */
+  lastResult?: string | null;
+  lastResultAt?: string | null;
+  login?: TigerLogin | null;
+}
+
 export interface IbkrSyncDevice {
   deviceId: string;
   cashPositionId: string;

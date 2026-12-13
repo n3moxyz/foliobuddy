@@ -3197,3 +3197,18 @@ We ran a 14-point audit (access control, IDOR, secrets, payments, uploads, XSS, 
 - **An id that goes into a URL is part of the URL.** CoinGecko ids went into `?ids=a,b,c` raw. One catalog row with `#` in its id cut off the rest of the query and failed the price batch for every coin in it. The provider now checks and encodes ids.
 
 Lesson: a schema that parses is not a schema that is safe for where the value goes next (a link, a float column, a URL). Tests: `inputHardening.test.ts`, `CoinGeckoProvider.test.ts`.
+
+## Logging in to a broker without ever holding the password (14 December 2026)
+
+Phase 3 step 2 connects Tiger with an OAuth2 device login. Think of a hotel TV that shows a short code: you type the code on your phone, where you are already signed in, and the TV gets access. FolioBuddy is the TV. The owner approves on Tiger's own site, so FolioBuddy never sees the Tiger password. The server then holds a refresh token, sealed in the same `BrokerCredential` table as the IBKR Flex token.
+
+What was less obvious than the flow itself:
+
+- **Two codes, and only one may travel.** Tiger answers with a long device code and a short user code. The device code is what the server trades for tokens, so it stays in server memory. Settings gets only the short code and Tiger's link.
+- **A refresh token changes when you use it.** Tiger may answer each refresh with a new refresh token, and the old one stops working. So the store saves the new token before it does anything else with the access. It writes `WHERE iv = <the IV it read>`, the same version-stamp trick as the Flex check, so a reconnect or disconnect in the middle wins. Two refreshes at once would make one fail, so Tiger checks run one at a time per user.
+- **A token nobody holds is still live.** A cancelled login can still receive tokens, and a save can fail after Tiger said yes. Each of those paths revokes the token at Tiger. Otherwise a working key would exist that no row and no screen shows.
+- **An unverified claim may only say no.** The access token is a JWT, and FolioBuddy cannot verify its signature. Reading it is still useful, as long as the answer can only refuse or narrow: a token that names a write scope is refused, and the token's account list can shrink the list Tiger's gateway gave, never grow it.
+- **The date on the screen is advice.** Tiger's documents say a refresh token lasts 15 days. Settings shows a reconnect-by date from that number. The real signal is a refresh that fails, which the check reports as its own result.
+- **A slow login needs a slow poll.** A device login can wait 10 minutes. A 3-second status poll would spend most of the API rate limit (200 requests in 15 minutes) on one screen. The poll runs every 5 seconds, pauses in a hidden tab, and reads once when the owner returns from Tiger's tab.
+
+Not proven yet: any real call to Tiger's login endpoints. The tests use made-up replies shaped by Tiger's documents and the Phase 0 spike. The first real connection checks them.

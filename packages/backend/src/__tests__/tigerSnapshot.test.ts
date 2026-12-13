@@ -62,6 +62,8 @@ describe('tigerSnapshot', () => {
       version: 1,
       source: 'tiger-oauth',
       storageLocation: 'Tiger',
+      // The last 4 characters of the account: a saved credential binds to them.
+      accountRef: '0001',
       readStartedAt: new Date(reads.readStartedAt).toISOString(),
       asOf: new Date(reads.asOf).toISOString(),
       holdings: [

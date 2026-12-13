@@ -5,9 +5,13 @@ import { prisma, basePrisma } from '../src/lib/prisma.js';
 import { brokerKeyring } from '../src/services/brokers/credentialCrypto.js';
 import {
   deleteIbkrFlexCredential,
+  deleteTigerCredential,
   fetchStoredIbkrFlexSnapshot,
+  fetchStoredTigerSnapshot,
   ibkrFlexCredentialStatus,
   saveIbkrFlexCredential,
+  saveTigerCredential,
+  tigerCredentialStatus,
 } from '../src/services/brokers/credentialStore.js';
 import type { BrokerSnapshot } from '../src/services/brokers/snapshot.js';
 
@@ -103,6 +107,61 @@ try {
   assert.deepEqual(copied, { result: 'unreadable' });
   assert.equal(called, false);
 
+  // Tiger: the refresh token and the whole account id are sealed together.
+  const REFRESH = 'fake-tiger-refresh-0123456789';
+  const ROTATED = 'fake-tiger-rotated-9876543210';
+  const tigerInput = (refreshToken: string, account: string) => ({
+    refreshToken,
+    account,
+    expiresAt: new Date('2026-12-17T00:00:00.000Z'),
+  });
+  const tigerRow = () =>
+    prisma.brokerCredential.findUniqueOrThrow({
+      where: { userId_connector: { userId: alice, connector: 'tiger-oauth' } },
+    });
+  const connected = await saveTigerCredential(alice, tigerInput(REFRESH, '99990001'), keyring);
+  assert.notEqual(connected, 'account-changed');
+  const tigerSaved = await tigerRow();
+  const sealedText = Buffer.from(tigerSaved.ciphertext).toString('latin1');
+  assert(!sealedText.includes(REFRESH) && !sealedText.includes('99990001'));
+  assert.equal(tigerSaved.accountIdLast4, '0001');
+  assert.equal(tigerSaved.tokenLast4, '');
+
+  // A login for another account changes nothing (a real unique-key refusal).
+  assert.equal(
+    await saveTigerCredential(alice, tigerInput(ROTATED, '99990002'), keyring),
+    'account-changed'
+  );
+  assert(Buffer.from((await tigerRow()).iv).equals(Buffer.from(tigerSaved.iv)));
+
+  // A fetch refreshes, saves the replaced refresh token, then reads with the access token.
+  let read: { accessToken: string; account: string } | undefined;
+  const tigerOk = await fetchStoredTigerSnapshot(alice, keyring, {
+    refresh: async (refreshToken) => {
+      assert.equal(refreshToken, REFRESH);
+      return { accessToken: 'fake-access', refreshToken: ROTATED };
+    },
+    revoke: async () => assert.fail('nothing to revoke'),
+    connector: {
+      source: 'tiger-oauth',
+      fetchSnapshot: async (credential) => ((read = credential), snapshot('0001')),
+    },
+  });
+  assert.equal(tigerOk?.result, 'ok');
+  assert.deepEqual(read, { accessToken: 'fake-access', account: '99990001' });
+  assert(!Buffer.from((await tigerRow()).iv).equals(Buffer.from(tigerSaved.iv)));
+  assert.equal((await tigerCredentialStatus(alice))?.lastResult, 'ok');
+
+  // Disconnect deletes the row, then revokes the refresh token saved last.
+  let revokedToken = '';
+  assert.deepEqual(
+    await deleteTigerCredential(alice, keyring, async (token) => ((revokedToken = token), true)),
+    { deleted: true, revoked: true }
+  );
+  assert.equal(revokedToken, ROTATED);
+  assert.equal(await tigerCredentialStatus(alice), null);
+  assert.notEqual(await ibkrFlexCredentialStatus(alice), null);
+
   // Disconnect removes one user's row only. Deleting a user removes theirs.
   assert.equal(await deleteIbkrFlexCredential(bob), true);
   assert.equal(await ibkrFlexCredentialStatus(bob), null);
@@ -111,7 +170,7 @@ try {
   assert.equal(await prisma.brokerCredential.count({ where: { userId: alice } }), 0);
 
   process.stdout.write(
-    'Broker credentials: BYTEA ciphertext, decrypt-on-fetch, account binding, stale-result drop, copied-ciphertext refusal, disconnect and cascade verified.\n'
+    'Broker credentials: BYTEA ciphertext, decrypt-on-fetch, account binding, stale-result drop, copied-ciphertext refusal, Tiger account binding and token rotation, disconnect and cascade verified.\n'
   );
 } finally {
   await prisma.user.deleteMany({ where: { id: { startsWith: prefix } } });

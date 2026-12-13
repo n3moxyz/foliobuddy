@@ -21,6 +21,7 @@ import { BrandMark } from '@/components/layout/BrandMark';
 import { SnapshotScheduleSection } from '@/components/settings/SnapshotScheduleSection';
 import { IbkrDeviceSettings } from '@/components/settings/IbkrDeviceSettings';
 import { IbkrFlexSettings } from '@/components/settings/IbkrFlexSettings';
+import { TigerSettings } from '@/components/settings/TigerSettings';
 import { TradeSortSelect } from '@/components/trades/TradeSortSelect';
 import { RefreshCw, Download, Camera } from 'lucide-react';
 import { version } from '../../../../package.json';
@@ -210,6 +211,10 @@ export default function Settings() {
       <Separator />
 
       <IbkrFlexSettings />
+
+      <Separator />
+
+      <TigerSettings />
 
       <Separator />
 
