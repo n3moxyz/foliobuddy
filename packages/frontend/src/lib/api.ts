@@ -29,6 +29,7 @@ import type {
   IbkrSyncRequest,
   IbkrDeviceEnrollment,
   IbkrFlexStatus,
+  TigerStatus,
   FlexComparison,
   PaginatedResponse,
   ParsedStatementResponse,
@@ -220,6 +221,12 @@ export const api = {
   disconnectIbkrFlex: () => request<void>('/brokers/ibkr-flex', { method: 'DELETE' }),
   getIbkrFlexComparisons: () =>
     request<{ comparisons: FlexComparison[] }>('/brokers/ibkr-flex/comparisons'),
+  // Read-only Tiger connection. The user approves it on Tiger's site: no token passes here.
+  getTigerStatus: () => request<TigerStatus>('/brokers/tiger'),
+  startTigerLogin: () => request<TigerStatus>('/brokers/tiger/login', { method: 'POST' }),
+  cancelTigerLogin: () => request<void>('/brokers/tiger/login', { method: 'DELETE' }),
+  testTiger: () => request<TigerStatus>('/brokers/tiger/test', { method: 'POST' }),
+  disconnectTiger: () => request<{ revoked: boolean }>('/brokers/tiger', { method: 'DELETE' }),
   restoreIbkr: (runId: string, action: 'preview' | 'apply') =>
     request<{
       applied: boolean;

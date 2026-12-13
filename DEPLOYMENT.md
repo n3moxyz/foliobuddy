@@ -40,22 +40,23 @@ review resolution, and deployment verification still apply. Honor explicit relea
 
 ### Backend host
 
-| Name                    | Value                                          | Notes                                                                                                                                                                                                      |
-| ----------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`          | Set privately                                  | Production PostgreSQL connection string.                                                                                                                                                                   |
-| `CLERK_SECRET_KEY`      | `sk_live_…` (GitHub secret → Coolify)          | Clerk **production** instance. Synced by `sync-backend-env.yml` — edit the GitHub secret, not the Coolify UI (the next sync overwrites it).                                                                |
-| `CLERK_PUBLISHABLE_KEY` | `pk_live_…` (GitHub secret → Coolify)          | Same instance as above; read by Clerk's Express middleware. Synced by `sync-backend-env.yml`.                                                                                                              |
-| `ADMIN_USER_IDS`        | GitHub secret → Coolify                        | Exactly one owner Clerk user ID. The sync workflow validates it and writes the same value to `AGENT_USER_ID`; re-set it after any Clerk instance switch.                                                    |
-| `AGENT_API_KEY`         | Set privately                                  | Shared read-only key for `/api/v1/agent/*`; rotate independently of Clerk.                                                                                                                                |
-| `AGENT_USER_ID`         | Derived by `sync-backend-env.yml`              | Portfolio owner for the agent endpoint. Do not edit it independently; it must stay aligned with `ADMIN_USER_IDS` or agent calls can return HTTP 200 with an empty portfolio.                               |
-| `ALLOWED_ORIGINS`       | `https://foliobuddy.xyz,http://localhost:4000` | Exact origin matching — no wildcards.                                                                                                                                                                      |
-| `RATE_LIMIT_MAX`        | (unset → 200)                                  | Override only for load testing.                                                                                                                                                                            |
-| `SENTRY_DSN`            | (optional)                                     |                                                                                                                                                                                                            |
-| `TWITTERAPI_IO_KEY`     | GitHub secret → Coolify (optional)             | twitterapi.io key for X posts in News (about $3/month at 15-minute polling). Without it (or `X_NEWS_SOURCES`) the collector stays off and `/news` is unchanged. Synced by `sync-backend-env.yml`.          |
-| `X_NEWS_SOURCES`        | GitHub secret → Coolify (optional)             | The private X roster, `handle:allowed_use,…`, built from the validatex CSV. Never commit it — this repo is public. Synced by `sync-backend-env.yml`.                                                       |
-| `BROKER_TOKEN_KEY`      | GitHub secret → Coolify (optional)             | Encrypts saved broker tokens (AES-256-GCM): 32 random bytes, base64. Missing or malformed: broker connections stay off, and the server still starts. Synced by `sync-backend-env.yml`.                     |
-| `NODE_ENV`              | `production`                                   | Required — gates the scheduler jobs (price/snapshot crons).                                                                                                                                                |
-| `PORT`                  | `4001`                                         |                                                                                                                                                                                                            |
+| Name                    | Value                                          | Notes                                                                                                                                                                                             |
+| ----------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`          | Set privately                                  | Production PostgreSQL connection string.                                                                                                                                                          |
+| `CLERK_SECRET_KEY`      | `sk_live_…` (GitHub secret → Coolify)          | Clerk **production** instance. Synced by `sync-backend-env.yml` — edit the GitHub secret, not the Coolify UI (the next sync overwrites it).                                                       |
+| `CLERK_PUBLISHABLE_KEY` | `pk_live_…` (GitHub secret → Coolify)          | Same instance as above; read by Clerk's Express middleware. Synced by `sync-backend-env.yml`.                                                                                                     |
+| `ADMIN_USER_IDS`        | GitHub secret → Coolify                        | Exactly one owner Clerk user ID. The sync workflow validates it and writes the same value to `AGENT_USER_ID`; re-set it after any Clerk instance switch.                                          |
+| `AGENT_API_KEY`         | Set privately                                  | Shared read-only key for `/api/v1/agent/*`; rotate independently of Clerk.                                                                                                                        |
+| `AGENT_USER_ID`         | Derived by `sync-backend-env.yml`              | Portfolio owner for the agent endpoint. Do not edit it independently; it must stay aligned with `ADMIN_USER_IDS` or agent calls can return HTTP 200 with an empty portfolio.                      |
+| `ALLOWED_ORIGINS`       | `https://foliobuddy.xyz,http://localhost:4000` | Exact origin matching — no wildcards.                                                                                                                                                             |
+| `RATE_LIMIT_MAX`        | (unset → 200)                                  | Override only for load testing.                                                                                                                                                                   |
+| `SENTRY_DSN`            | (optional)                                     |                                                                                                                                                                                                   |
+| `TWITTERAPI_IO_KEY`     | GitHub secret → Coolify (optional)             | twitterapi.io key for X posts in News (about $3/month at 15-minute polling). Without it (or `X_NEWS_SOURCES`) the collector stays off and `/news` is unchanged. Synced by `sync-backend-env.yml`. |
+| `X_NEWS_SOURCES`        | GitHub secret → Coolify (optional)             | The private X roster, `handle:allowed_use,…`, built from the validatex CSV. Never commit it — this repo is public. Synced by `sync-backend-env.yml`.                                              |
+| `BROKER_TOKEN_KEY`      | GitHub secret → Coolify (optional)             | Encrypts saved broker tokens (AES-256-GCM): 32 random bytes, base64. Missing or malformed: broker connections stay off, and the server still starts. Synced by `sync-backend-env.yml`.            |
+| `TIGER_OAUTH_CLIENT_ID` | GitHub variable → Coolify (optional)           | The OAuth client id FolioBuddy registered at Tiger for the read-only device login. Public, not a secret. Missing or malformed: the Tiger connection stays off. Synced by `sync-backend-env.yml`.  |
+| `NODE_ENV`              | `production`                                   | Required — gates the scheduler jobs (price/snapshot crons).                                                                                                                                       |
+| `PORT`                  | `4001`                                         |                                                                                                                                                                                                   |
 
 ## Private administration from GitHub Actions
 
@@ -66,16 +67,16 @@ No reusable Tailscale enrollment key is stored in GitHub.
 
 Configure these repository secrets before merging the workflow migration:
 
-| Secret | Purpose |
-| --- | --- |
-| `COOLIFY_PRIVATE_URL` | Private HTTPS dashboard URL with a valid certificate |
-| `DB_PRIVATE_SSH_HOST` | VPS Tailscale address, also used for the connection check |
-| `DB_PRIVATE_SSH_KNOWN_HOSTS` | Verified SSH host key entry for that private address |
-| `CI_ISOLATION_TARGETS` | JSON array of the two protected computers' Tailscale IPv4 addresses. Production Check must not reach their SSH ports. |
-| `TS_DEPLOY_CLIENT_ID`, `TS_DEPLOY_AUDIENCE` | Identity for `deploy-backend.yml` |
-| `TS_ENV_SYNC_CLIENT_ID`, `TS_ENV_SYNC_AUDIENCE` | Identity for `sync-backend-env.yml` |
-| `TS_PROD_CHECK_CLIENT_ID`, `TS_PROD_CHECK_AUDIENCE` | Identity for `prod-check.yml` |
-| `TS_OWNER_REPAIR_CLIENT_ID`, `TS_OWNER_REPAIR_AUDIENCE` | Identity for `repair-agent-portfolio-owner.yml` |
+| Secret                                                  | Purpose                                                                                                               |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `COOLIFY_PRIVATE_URL`                                   | Private HTTPS dashboard URL with a valid certificate                                                                  |
+| `DB_PRIVATE_SSH_HOST`                                   | VPS Tailscale address, also used for the connection check                                                             |
+| `DB_PRIVATE_SSH_KNOWN_HOSTS`                            | Verified SSH host key entry for that private address                                                                  |
+| `CI_ISOLATION_TARGETS`                                  | JSON array of the two protected computers' Tailscale IPv4 addresses. Production Check must not reach their SSH ports. |
+| `TS_DEPLOY_CLIENT_ID`, `TS_DEPLOY_AUDIENCE`             | Identity for `deploy-backend.yml`                                                                                     |
+| `TS_ENV_SYNC_CLIENT_ID`, `TS_ENV_SYNC_AUDIENCE`         | Identity for `sync-backend-env.yml`                                                                                   |
+| `TS_PROD_CHECK_CLIENT_ID`, `TS_PROD_CHECK_AUDIENCE`     | Identity for `prod-check.yml`                                                                                         |
+| `TS_OWNER_REPAIR_CLIENT_ID`, `TS_OWNER_REPAIR_AUDIENCE` | Identity for `repair-agent-portfolio-owner.yml`                                                                       |
 
 Keep the existing Coolify API token and restricted `DB_SSH_PRIVATE_KEY`.
 The new destination secrets let existing workflows keep working during migration.
@@ -118,6 +119,13 @@ The broker token key syncs the same way. Create it straight into the secret, so 
 
 ```bash
 openssl rand -base64 32 | gh secret set BROKER_TOKEN_KEY
+gh workflow run sync-backend-env.yml
+```
+
+The Tiger connection also needs an OAuth client id. Register FolioBuddy at Tiger once, then store the id as a repository variable. The id is public, and each run of the script creates a new client at Tiger:
+
+```bash
+cd packages/backend && npx tsx scripts/register-tiger-client.ts | xargs gh variable set TIGER_OAUTH_CLIENT_ID --body
 gh workflow run sync-backend-env.yml
 ```
 

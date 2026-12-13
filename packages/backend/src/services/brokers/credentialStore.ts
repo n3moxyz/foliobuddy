@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
 import { logger } from '../../lib/logger.js';
 import { AppError } from '../../middleware/errorHandler.js';
@@ -14,6 +15,12 @@ import {
   type IbkrFlexFailure,
 } from './ibkrFlex.js';
 import type { BrokerConnector, BrokerSnapshot } from './snapshot.js';
+import type { TigerGrant } from './tigerAuth.js';
+import {
+  TigerOAuthError,
+  type TigerOAuthCredential,
+  type TigerOAuthFailure,
+} from './tigerOAuth.js';
 
 /**
  * The only module that reads or writes the BrokerCredential table.
@@ -22,16 +29,26 @@ import type { BrokerConnector, BrokerSnapshot } from './snapshot.js';
  * - Every query is keyed by the caller's user id. The one exception, {@link ibkrFlexUserIds},
  *   is for the daily job and returns user ids only.
  * - Status reads select status columns only, never the ciphertext or IV.
- * - The token is decrypted in one place: the argument of the connector call in
+ * - The Flex token is decrypted in one place: the argument of the connector call in
  *   {@link fetchStoredIbkrFlexSnapshot}. It is never returned, stored or logged.
+ * - The Tiger secret is decrypted in {@link openTigerSecret} only, for one refresh and
+ *   connector call or for one revocation. It is never returned, stored or logged.
  */
 
 export const IBKR_FLEX = 'ibkr-flex';
+export const TIGER_OAUTH = 'tiger-oauth';
+type Connector = typeof IBKR_FLEX | typeof TIGER_OAUTH;
 
 export type Transaction = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
 
 /** `ok`, or why the last fetch failed. Fixed codes only, never broker text. */
-export type BrokerResult = 'ok' | 'account-changed' | 'unreadable' | 'error' | IbkrFlexFailure;
+export type BrokerResult =
+  | 'ok'
+  | 'account-changed'
+  | 'unreadable'
+  | 'error'
+  | IbkrFlexFailure
+  | TigerOAuthFailure;
 
 export interface IbkrFlexCredentialInput {
   token: string;
@@ -67,7 +84,9 @@ type StatusRow = {
   lastResultAt: Date | null;
 };
 
-const rowKey = (userId: string) => ({ userId_connector: { userId, connector: IBKR_FLEX } });
+const rowKey = (userId: string, connector: Connector = IBKR_FLEX) => ({
+  userId_connector: { userId, connector },
+});
 
 function statusOf(row: StatusRow): IbkrFlexStatus {
   return {
@@ -138,6 +157,7 @@ export async function deleteIbkrFlexCredential(userId: string): Promise<boolean>
 function resultOf(error: unknown): BrokerResult {
   if (error instanceof BrokerSecretUnreadableError) return 'unreadable';
   if (error instanceof IbkrFlexError) return error.reason;
+  if (error instanceof TigerOAuthError) return error.reason;
   // Fixed-text refusals of the report itself, such as a wrong query shape or venue.
   if (error instanceof AppError && error.statusCode < 500) return 'unsupported';
   return 'error';
@@ -152,12 +172,13 @@ async function recordResult(
   userId: string,
   iv: Uint8Array,
   result: BrokerResult,
-  accountRef?: string
+  accountRef?: string,
+  connector: Connector = IBKR_FLEX
 ): Promise<boolean> {
   const { count } = await prisma.brokerCredential.updateMany({
     where: {
       userId,
-      connector: IBKR_FLEX,
+      connector,
       iv: Buffer.from(iv),
       ...(accountRef ? { OR: [{ accountIdLast4: null }, { accountIdLast4: accountRef }] } : {}),
     },
@@ -246,4 +267,325 @@ export async function whileIbkrFlexConnected(
     await write(tx);
     return true;
   });
+}
+
+// ---- Tiger OAuth2 ----------------------------------------------------------------------
+
+/**
+ * What a Tiger row seals: the refresh token and the account it reads. The gateway needs the
+ * whole account id, so it is encrypted with the token and never stored in plain text.
+ */
+const tigerSecretSchema = z.object({
+  v: z.literal(1),
+  refreshToken: z.string().min(1),
+  account: z.string().regex(/^[A-Za-z0-9]{4,32}$/),
+});
+type TigerSecret = z.infer<typeof tigerSecretSchema>;
+
+export interface TigerCredentialInput {
+  refreshToken: string;
+  /** The whole Tiger account id. */
+  account: string;
+  /** When the refresh token stops working, as far as FolioBuddy knows. */
+  expiresAt: Date;
+}
+
+export interface TigerStatus {
+  connector: typeof TIGER_OAUTH;
+  accountIdLast4: string | null;
+  /** `YYYY-MM-DD`: reconnect Tiger before this date. */
+  expiresOn: string | null;
+  lastResult: string | null;
+  lastResultAt: string | null;
+}
+
+function tigerStatusOf(row: StatusRow): TigerStatus {
+  return {
+    connector: TIGER_OAUTH,
+    accountIdLast4: row.accountIdLast4,
+    expiresOn: row.expiresAt?.toISOString().slice(0, 10) ?? null,
+    lastResult: row.lastResult,
+    lastResultAt: row.lastResultAt?.toISOString() ?? null,
+  };
+}
+
+function sealTigerSecret(userId: string, keyring: BrokerKeyring, secret: TigerSecret) {
+  const sealed = sealBrokerSecret(
+    keyring,
+    { userId, connector: TIGER_OAUTH },
+    JSON.stringify(secret)
+  );
+  return {
+    ciphertext: Buffer.from(sealed.ciphertext),
+    iv: Buffer.from(sealed.iv),
+    keyVersion: sealed.keyVersion,
+  };
+}
+
+/** The only Tiger decryption. A value that opens but has another shape is unreadable too. */
+function openTigerSecret(
+  userId: string,
+  keyring: BrokerKeyring,
+  row: { ciphertext: Uint8Array; iv: Uint8Array; keyVersion: number }
+): TigerSecret {
+  const plaintext = openBrokerSecret(keyring, { userId, connector: TIGER_OAUTH }, row);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(plaintext);
+  } catch {
+    throw new BrokerSecretUnreadableError();
+  }
+  const parsed = tigerSecretSchema.safeParse(raw);
+  if (!parsed.success) throw new BrokerSecretUnreadableError();
+  return parsed.data;
+}
+
+const isDuplicateRow = (error: unknown) =>
+  typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'P2002';
+
+/** Rows that change under a write are read again this many times before the write gives up. */
+const MAX_WRITE_ATTEMPTS = 3;
+const SECRET_FIELDS = { ciphertext: true, iv: true, keyVersion: true } as const;
+
+/** Revokes the refresh token a replaced or deleted row held. Never throws. */
+async function revokeSealed(
+  userId: string,
+  keyring: BrokerKeyring,
+  row: { ciphertext: Uint8Array; iv: Uint8Array; keyVersion: number },
+  revoke: (refreshToken: string) => Promise<boolean>,
+  keep?: string
+): Promise<boolean> {
+  try {
+    const { refreshToken } = openTigerSecret(userId, keyring, row);
+    if (refreshToken === keep) return true;
+    return await revoke(refreshToken);
+  } catch {
+    // No cause: the error could come from a call that held the token.
+    return false;
+  }
+}
+
+/**
+ * Encrypts and saves a Tiger login. A reconnect replaces the refresh token and must read
+ * the same account: a login for another account changes nothing and answers
+ * `account-changed`. To connect another account, the user disconnects first.
+ * The refresh token a reconnect replaces is revoked at Tiger (best effort).
+ */
+export async function saveTigerCredential(
+  userId: string,
+  input: TigerCredentialInput,
+  keyring: BrokerKeyring,
+  revoke?: (refreshToken: string) => Promise<boolean>
+): Promise<TigerStatus | 'account-changed'> {
+  const accountIdLast4 = input.account.slice(-4);
+  const fields = {
+    ...sealTigerSecret(userId, keyring, {
+      v: 1,
+      refreshToken: input.refreshToken,
+      account: input.account,
+    }),
+    expiresAt: input.expiresAt,
+    lastResult: null,
+    lastResultAt: null,
+  };
+  const saved: TigerStatus = {
+    connector: TIGER_OAUTH,
+    accountIdLast4,
+    expiresOn: input.expiresAt.toISOString().slice(0, 10),
+    lastResult: null,
+    lastResultAt: null,
+  };
+  for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
+    const old = await prisma.brokerCredential.findUnique({
+      where: rowKey(userId, TIGER_OAUTH),
+      select: { ...SECRET_FIELDS, accountIdLast4: true },
+    });
+    if (!old) {
+      try {
+        await prisma.brokerCredential.create({
+          // Tiger shows no part of a token: the owner never sees or types one.
+          data: { userId, connector: TIGER_OAUTH, tokenLast4: '', accountIdLast4, ...fields },
+          select: { userId: true },
+        });
+        return saved;
+      } catch (error) {
+        // A row appeared meanwhile. Read it and decide again.
+        if (isDuplicateRow(error)) continue;
+        throw error;
+      }
+    }
+    if (old.accountIdLast4 !== accountIdLast4) return 'account-changed';
+    // Two accounts can end in the same 4 characters, so compare the whole sealed account.
+    // A row that no longer opens has no account to compare: the reconnect repairs it.
+    let oldAccount: string | null = null;
+    try {
+      oldAccount = openTigerSecret(userId, keyring, old).account;
+    } catch {
+      // No cause: the error could come from a call that held the token.
+    }
+    if (oldAccount !== null && oldAccount !== input.account) return 'account-changed';
+    // Compare-and-set on the row that was read, so the token revoked below is the token
+    // this write replaced.
+    const { count } = await prisma.brokerCredential.updateMany({
+      where: { userId, connector: TIGER_OAUTH, accountIdLast4, iv: Buffer.from(old.iv) },
+      data: fields,
+    });
+    if (count === 0) continue;
+    if (revoke) await revokeSealed(userId, keyring, old, revoke, input.refreshToken);
+    return saved;
+  }
+  // The row kept changing under this write. The caller revokes the unsaved login.
+  throw new AppError('The Tiger connection could not be saved.', 503);
+}
+
+export async function tigerCredentialStatus(userId: string): Promise<TigerStatus | null> {
+  const row = await prisma.brokerCredential.findUnique({
+    where: rowKey(userId, TIGER_OAUTH),
+    select: STATUS_FIELDS,
+  });
+  return row ? tigerStatusOf(row) : null;
+}
+
+/**
+ * Deletes the user's Tiger credential, then asks Tiger to revoke its refresh token.
+ * `revoked` is false when Tiger did not confirm it, or the saved value could not be read.
+ * The row is deleted first, so a slow or failing revocation never keeps it. The delete
+ * names the IV that was read: a check can replace the refresh token at any time, and the
+ * token revoked here must be the token that was deleted.
+ */
+export async function deleteTigerCredential(
+  userId: string,
+  keyring: BrokerKeyring,
+  revoke: (refreshToken: string) => Promise<boolean>
+): Promise<{ deleted: boolean; revoked: boolean }> {
+  for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
+    const row = await prisma.brokerCredential.findUnique({
+      where: rowKey(userId, TIGER_OAUTH),
+      select: SECRET_FIELDS,
+    });
+    if (!row) return { deleted: false, revoked: false };
+    const { count } = await prisma.brokerCredential.deleteMany({
+      where: { userId, connector: TIGER_OAUTH, iv: Buffer.from(row.iv) },
+    });
+    if (count > 0)
+      return { deleted: true, revoked: await revokeSealed(userId, keyring, row, revoke) };
+  }
+  // The row kept changing. Delete whatever is there: its token cannot be named for Tiger.
+  await prisma.brokerCredential.deleteMany({ where: { userId, connector: TIGER_OAUTH } });
+  return { deleted: true, revoked: false };
+}
+
+/**
+ * Saves the refresh token Tiger issued in place of the one just used. Written with
+ * `WHERE iv = <the IV that was read>`, so a reconnect or a disconnect during the refresh
+ * wins. Returns the new IV, or null when the row changed meanwhile.
+ */
+async function rotateTigerSecret(
+  userId: string,
+  keyring: BrokerKeyring,
+  iv: Uint8Array,
+  secret: TigerSecret,
+  expiresAt?: Date
+): Promise<Uint8Array | null> {
+  const sealed = sealTigerSecret(userId, keyring, secret);
+  const { count } = await prisma.brokerCredential.updateMany({
+    where: { userId, connector: TIGER_OAUTH, iv: Buffer.from(iv) },
+    data: { ...sealed, ...(expiresAt ? { expiresAt } : {}) },
+  });
+  return count > 0 ? sealed.iv : null;
+}
+
+export interface TigerFetchDeps {
+  /** Exchanges the saved refresh token for a 1-hour access token. */
+  refresh(refreshToken: string): Promise<TigerGrant>;
+  /** Revokes a refresh token that could not be saved. */
+  revoke(refreshToken: string): Promise<boolean>;
+  connector: BrokerConnector<TigerOAuthCredential>;
+  now?: () => number;
+}
+
+/**
+ * Refreshes the user's Tiger access, reads one snapshot and records the result.
+ * Returns null when there is nothing to record: no credential, or it changed meanwhile.
+ * A snapshot from another account than the saved one is refused (`account-changed`).
+ * Call it only through the Tiger job queue: one fetch per user at a time, because Tiger
+ * may replace the refresh token on every use, and never in an HTTP request.
+ */
+export async function fetchStoredTigerSnapshot(
+  userId: string,
+  keyring: BrokerKeyring,
+  deps: TigerFetchDeps
+): Promise<StoredFetch | null> {
+  const row = await prisma.brokerCredential.findUnique({
+    where: rowKey(userId, TIGER_OAUTH),
+    select: {
+      ciphertext: true,
+      iv: true,
+      keyVersion: true,
+      accountIdLast4: true,
+      createdAt: true,
+    },
+  });
+  if (!row) return null;
+  let iv: Uint8Array = row.iv;
+  const record = (result: BrokerResult, accountRef?: string) =>
+    recordResult(userId, iv, result, accountRef, TIGER_OAUTH);
+  let snapshot: BrokerSnapshot;
+  try {
+    const secret = openTigerSecret(userId, keyring, row);
+    const grant = await deps.refresh(secret.refreshToken);
+    const lifetime = grant.refreshLifetimeMs;
+    const expiresAt =
+      lifetime === undefined ? undefined : new Date((deps.now ?? Date.now)() + lifetime);
+    if (grant.refreshToken === secret.refreshToken) {
+      // Tiger kept the refresh token. A lifetime it states still moves the reconnect-by date.
+      if (expiresAt)
+        await prisma.brokerCredential.updateMany({
+          where: { userId, connector: TIGER_OAUTH, iv: Buffer.from(iv) },
+          data: { expiresAt },
+        });
+    } else {
+      // Tiger replaced the refresh token. Save the new one before anything else.
+      const next = await rotateTigerSecret(
+        userId,
+        keyring,
+        iv,
+        { ...secret, refreshToken: grant.refreshToken },
+        expiresAt
+      ).catch(async (error: unknown) => {
+        // The new token could not be saved, and Tiger may have ended the old one. Revoke
+        // the new one, so no live token exists that no row holds.
+        await deps.revoke(grant.refreshToken).catch(() => false);
+        throw error;
+      });
+      if (!next) {
+        // Reconnected or disconnected meanwhile: nothing holds this token, so revoke it.
+        await deps.revoke(grant.refreshToken).catch(() => false);
+        return null;
+      }
+      iv = next;
+    }
+    snapshot = await deps.connector.fetchSnapshot({
+      accessToken: grant.accessToken,
+      account: secret.account,
+    });
+  } catch (error) {
+    const result = resultOf(error);
+    // Fixed codes only. The error object could carry a request or a reply.
+    if (result === 'error')
+      logger.error('Tiger fetch failed unexpectedly', {
+        name: error instanceof Error ? error.name : typeof error,
+      });
+    else logger.warn('Tiger fetch failed', { result });
+    return (await record(result)) ? { result } : null;
+  }
+  const { accountRef } = snapshot;
+  if (!accountRef || row.accountIdLast4 !== accountRef) {
+    // Fail closed: a snapshot that names no account, or another account, is never used.
+    const result: BrokerResult = accountRef ? 'account-changed' : 'rejected';
+    logger.warn('Tiger snapshot refused: not from the saved account', { result });
+    return (await record(result)) ? { result } : null;
+  }
+  if (!(await record('ok', accountRef))) return null;
+  return { result: 'ok', snapshot, connectedAt: row.createdAt };
 }
