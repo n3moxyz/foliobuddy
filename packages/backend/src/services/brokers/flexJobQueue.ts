@@ -46,3 +46,10 @@ export class FlexJobQueue {
 }
 
 export const flexJobQueue = new FlexJobQueue();
+
+/**
+ * Tiger checks get their own queue, so a 75-second Flex fetch never delays them. The queue
+ * also keeps one Tiger fetch per user at a time: Tiger may replace the refresh token on
+ * every use, and two refreshes at once would make one of them fail.
+ */
+export const tigerJobQueue = new FlexJobQueue();

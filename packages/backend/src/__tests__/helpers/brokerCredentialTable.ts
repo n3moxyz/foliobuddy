@@ -87,6 +87,25 @@ export function brokerCredentialTable() {
         return pick(row, select);
       }
     ),
+    create: vi.fn(async ({ data, select }: { data: Partial<CredentialRow>; select?: Select }) => {
+      scoped({ userId: data.userId });
+      const key = keyOf(data.userId!, data.connector!);
+      // Same refusal as the real primary key (userId, connector).
+      if (rows.has(key)) throw Object.assign(new Error('Unique constraint'), { code: 'P2002' });
+      const now = new Date();
+      const row = {
+        queryId: null,
+        expiresAt: null,
+        accountIdLast4: null,
+        lastResult: null,
+        lastResultAt: null,
+        ...data,
+        createdAt: now,
+        updatedAt: now,
+      } as CredentialRow;
+      rows.set(key, row);
+      return pick(row, select);
+    }),
     deleteMany: vi.fn(async ({ where }: { where: Where }) => {
       let count = 0;
       for (const [key, row] of rows)

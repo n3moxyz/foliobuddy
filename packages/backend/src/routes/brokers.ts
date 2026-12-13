@@ -8,16 +8,21 @@ import {
   deleteIbkrFlexCredential,
   ibkrFlexCredentialStatus,
   saveIbkrFlexCredential,
+  tigerCredentialStatus,
   IBKR_FLEX,
+  TIGER_OAUTH,
 } from '../services/brokers/credentialStore.js';
 import {
   checkIbkrFlex,
   deleteFlexComparisons,
   listFlexComparisons,
 } from '../services/brokers/flexComparison.js';
-import { flexJobQueue } from '../services/brokers/flexJobQueue.js';
+import { flexJobQueue, tigerJobQueue } from '../services/brokers/flexJobQueue.js';
 import { ibkrFlexCredentialSchema } from '../services/brokers/ibkrFlex.js';
 import { deleteStatementCosts } from '../services/brokers/statementCosts.js';
+import { tigerClientId } from '../services/brokers/tigerAuth.js';
+import { checkTiger, disconnectTiger, tigerLogins } from '../services/brokers/tigerConnection.js';
+import { TigerOAuthError } from '../services/brokers/tigerOAuth.js';
 
 /**
  * Read-only broker connections. Mounted only after Clerk `ensureUser`, so the agent API key
@@ -42,6 +47,12 @@ const MESSAGES = {
   fields: 'Send only the Flex token, the query ID and the expiry date.',
   notSaved: 'Save an IBKR Flex token first.',
   busy: 'Too many IBKR checks are waiting. Try again in a few minutes.',
+  tigerNotSaved: 'Connect Tiger first.',
+  tigerBusy: 'Too many Tiger checks are waiting. Try again in a few minutes.',
+  tigerLoginsFull: 'Too many Tiger logins are waiting. Try again in a few minutes.',
+  tigerStarting: 'A Tiger login is already starting. Wait a moment.',
+  tigerChecking: 'A Tiger check is running. Try again when it finishes.',
+  tigerLoginWaiting: 'A Tiger login is waiting for approval. Finish or cancel it first.',
   body: 'FolioBuddy could not read this request.',
   failed: 'Broker connections are unavailable right now. Try again later.',
 } as const;
@@ -181,6 +192,103 @@ router.get(
   handle(async (req, res) => {
     if (!brokerKeyring()) return res.json({ comparisons: [] });
     res.json({ comparisons: await listFlexComparisons(req.userId!) });
+  })
+);
+
+// ---- Tiger OAuth2 ----------------------------------------------------------------------
+
+/** Tiger needs the encryption key and the OAuth client id FolioBuddy registered at Tiger. */
+function requireTiger(): { keyring: BrokerKeyring; clientId: string } {
+  const keyring = brokerKeyring();
+  const clientId = tigerClientId();
+  if (!keyring || !clientId) throw new AppError(MESSAGES.off, 503);
+  return { keyring, clientId };
+}
+
+/** Never a token or a device code: the short user code and Tiger's link at most. */
+async function tigerStatus(userId: string) {
+  const status = await tigerCredentialStatus(userId);
+  return {
+    available: true,
+    connector: TIGER_OAUTH,
+    connected: status !== null,
+    ...status,
+    testing: tigerJobQueue.has(userId),
+    login: tigerLogins.status(userId),
+  };
+}
+
+router.get(
+  '/tiger',
+  handle(async (req, res) => {
+    if (!brokerKeyring() || !tigerClientId())
+      return res.json({ available: false, connector: TIGER_OAUTH });
+    res.json(await tigerStatus(req.userId!));
+  })
+);
+
+/**
+ * Starts a device login, or answers with the one already waiting. The owner approves it on
+ * Tiger's site. The server polls Tiger, and Settings polls the status. Answers 202.
+ */
+router.post(
+  '/tiger/login',
+  handle(async (req, res) => {
+    const { clientId } = requireTiger();
+    const userId = req.userId!;
+    // A check may be replacing the refresh token right now. A login saved under it would
+    // make that check revoke a token, so the login waits.
+    if (tigerJobQueue.has(userId)) throw new AppError(MESSAGES.tigerChecking, 409);
+    let started: Awaited<ReturnType<typeof tigerLogins.start>>;
+    try {
+      started = await tigerLogins.start(userId, clientId);
+    } catch (error) {
+      // Fixed text from the Tiger login module. Anything else is answered as a 500.
+      if (error instanceof TigerOAuthError) throw new AppError(error.message, error.statusCode);
+      throw error;
+    }
+    if (started === 'full') throw new AppError(MESSAGES.tigerLoginsFull, 503);
+    if (started === 'starting') throw new AppError(MESSAGES.tigerStarting, 409);
+    res.status(202).json(await tigerStatus(userId));
+  })
+);
+
+/** Cancels a login in progress. Tokens that still arrive for it are revoked. */
+router.delete(
+  '/tiger/login',
+  handle(async (req, res) => {
+    requireTiger();
+    tigerLogins.cancel(req.userId!);
+    res.status(204).end();
+  })
+);
+
+/** Queues one Tiger read that checks the saved connection. Answers 202. */
+router.post(
+  '/tiger/test',
+  handle(async (req, res) => {
+    const { keyring } = requireTiger();
+    const userId = req.userId!;
+    if (!(await tigerCredentialStatus(userId))) throw new AppError(MESSAGES.tigerNotSaved, 404);
+    // A reconnect in progress may replace the credential under this check. See the login route.
+    if (tigerLogins.status(userId)?.state === 'pending')
+      throw new AppError(MESSAGES.tigerLoginWaiting, 409);
+    const outcome = tigerJobQueue.enqueue(userId, () => checkTiger(userId, keyring));
+    if (outcome === 'full') throw new AppError(MESSAGES.tigerBusy, 503);
+    res.status(202).json(await tigerStatus(userId));
+  })
+);
+
+/**
+ * Disconnect: deletes the saved credential and revokes it at Tiger. `revoked: false` means
+ * Tiger did not confirm it, so Settings tells the owner to remove FolioBuddy on Tiger's site.
+ */
+router.delete(
+  '/tiger',
+  handle(async (req, res) => {
+    const { keyring } = requireTiger();
+    const { revoked } = await disconnectTiger(req.userId!, keyring);
+    res.json({ revoked });
   })
 );
 

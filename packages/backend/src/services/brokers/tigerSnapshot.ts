@@ -26,7 +26,10 @@ export type TigerOAuthFailure =
   | 'unavailable'
   | 'rejected'
   | 'unsupported'
-  | 'changed';
+  | 'changed'
+  // Device login only: the owner refused on Tiger's site, or the login code ran out.
+  | 'denied'
+  | 'login-expired';
 
 /** Every Tiger failure. Messages are fixed text: never a token, account id or broker value. */
 export class TigerOAuthError extends AppError {
@@ -411,5 +414,7 @@ export function tigerSnapshot(reads: TigerReads): BrokerSnapshot {
     cash: tigerCash(segment, base, balances, rates),
     executions: tigerExecutions(orders, reads),
     executionsFrom: new Date(reads.executionsFrom).toISOString(),
+    // A saved credential binds to these 4 characters and refuses any other account.
+    accountRef: reads.account.slice(-4),
   } satisfies BrokerSnapshot);
 }

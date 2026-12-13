@@ -43,7 +43,7 @@ const GATEWAY_UTC_OFFSET_MS = 8 * 3_600_000;
  * A read scope looks like `api.account:read`. Requiring this shape for every granted scope
  * refuses the trade-write scope and any other scope Tiger adds later.
  */
-const READ_SCOPE = /^api\.[a-z]+:read$/;
+export const TIGER_READ_SCOPE = /^api\.[a-z]+:read$/;
 const JWT = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 /** Tiger order ids exceed 2^53. Quote them before JSON.parse so no digit is rounded. */
 const NUMERIC_ID = /"id"\s*:\s*(\d+)(?=\s*[,}\]])/g;
@@ -131,9 +131,10 @@ function unverifiedClaims(token: string): Record<string, unknown> | undefined {
 
 /**
  * Defensive only: Tiger enforces the scopes it granted. A token whose `scope` claim is missing
- * or names anything other than read scopes is refused before any request.
+ * or names anything other than read scopes is refused before any request. The device login
+ * runs the same check on every token Tiger issues, before anything is saved.
  */
-function checkToken(token: string, now: number): void {
+export function checkTigerToken(token: string, now: number): void {
   const claims = unverifiedClaims(token);
   if (!claims) throw failure.tokenInvalid();
   const raw = claims.scope;
@@ -141,7 +142,7 @@ function checkToken(token: string, now: number): void {
   if (
     !Array.isArray(scopes) ||
     scopes.length === 0 ||
-    !scopes.every((scope) => typeof scope === 'string' && READ_SCOPE.test(scope))
+    !scopes.every((scope) => typeof scope === 'string' && TIGER_READ_SCOPE.test(scope))
   )
     throw failure.notReadOnly();
   if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) throw failure.tokenInvalid();
@@ -158,8 +159,9 @@ function parseGatewayJson(text: string): unknown {
   return JSON.parse(text.replace(NUMERIC_ID, '"id":"$1"'));
 }
 
-async function readCapped(response: Response): Promise<string> {
-  if (Number(response.headers.get('content-length')) > MAX_RESPONSE_BYTES) throw failure.tooLarge();
+/** Reads a reply as UTF-8 text, and stops at `limit` bytes. */
+export async function readCapped(response: Response, limit = MAX_RESPONSE_BYTES): Promise<string> {
+  if (Number(response.headers.get('content-length')) > limit) throw failure.tooLarge();
   if (!response.body) throw failure.rejected();
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -173,7 +175,7 @@ async function readCapped(response: Response): Promise<string> {
     }
     if (next.done) break;
     size += next.value.byteLength;
-    if (size > MAX_RESPONSE_BYTES) {
+    if (size > limit) {
       await reader.cancel().catch(() => undefined);
       throw failure.tooLarge();
     }
@@ -323,6 +325,9 @@ const accountItemSchema = z.object({
   accountType: z.string(),
 });
 
+/** Tiger's type for a live universal account, the only kind FolioBuddy reads. */
+const LIVE_ACCOUNT_TYPE = 'STANDARD';
+
 /** The saved account must be in this token's grant, and a live universal (STANDARD) one. */
 async function checkAccount(call: GatewayCall, account: string): Promise<void> {
   const matches = items(await call('accounts', {})).filter(
@@ -330,8 +335,53 @@ async function checkAccount(call: GatewayCall, account: string): Promise<void> {
   );
   if (matches.length === 0) throw new TigerOAuthError('account', M.accountMissing, 409);
   if (matches.length > 1) throw failure.rejected();
-  if (accountItemSchema.parse(matches[0]).accountType !== 'STANDARD')
+  if (accountItemSchema.parse(matches[0]).accountType !== LIVE_ACCOUNT_TYPE)
     throw new TigerOAuthError('account', M.accountType, 422);
+}
+
+/**
+ * The account ids the token itself names, when its `accounts` claim is a plain list. Read
+ * WITHOUT verifying the token, so it may only ever narrow what the gateway reports.
+ */
+function claimedAccounts(token: string): Set<string> | undefined {
+  const claim = unverifiedClaims(token)?.accounts;
+  if (!Array.isArray(claim) || claim.length === 0) return undefined;
+  if (!claim.every((item) => typeof item === 'string' || typeof item === 'number'))
+    return undefined;
+  return new Set(claim.map(String));
+}
+
+/**
+ * The live universal accounts this token may read, for the device login to bind one. One
+ * gateway call. When the token names its accounts, only those count: the owner picks them
+ * on Tiger's consent screen. An account id the connector could not read later is refused.
+ */
+export async function listTigerLiveAccounts(
+  accessToken: string,
+  deps: Partial<TigerOAuthDeps> = {}
+): Promise<string[]> {
+  if (!credentialSchema.shape.accessToken.safeParse(accessToken).success)
+    throw failure.tokenInvalid();
+  const resolved: TigerOAuthDeps = {
+    fetch: deps.fetch ?? fetch,
+    clock: deps.clock ?? systemClock,
+    limiter: deps.limiter ?? sharedLimiter,
+  };
+  checkTigerToken(accessToken, resolved.clock.now());
+  // No account is known yet, so the limiter key comes from the token.
+  const limiterKey = `tiger-login:${createHash('sha256').update(accessToken).digest('hex')}`;
+  const data = await gatewayCall(resolved, accessToken, limiterKey, 'accounts', {});
+  const accounts: string[] = [];
+  for (const item of items(data)) {
+    const parsed = accountItemSchema.safeParse(item);
+    if (!parsed.success) throw failure.rejected();
+    if (parsed.data.accountType !== LIVE_ACCOUNT_TYPE) continue;
+    if (!credentialSchema.shape.account.safeParse(parsed.data.account).success)
+      throw failure.rejected();
+    accounts.push(parsed.data.account);
+  }
+  const claimed = claimedAccounts(accessToken);
+  return claimed ? accounts.filter((account) => claimed.has(account)) : accounts;
 }
 
 async function filledOrders(call: GatewayCall, biz: Biz): Promise<unknown[]> {
@@ -369,7 +419,7 @@ export async function fetchTigerOAuthSnapshot(
     clock: deps.clock ?? systemClock,
     limiter: deps.limiter ?? sharedLimiter,
   };
-  checkToken(accessToken, resolved.clock.now());
+  checkTigerToken(accessToken, resolved.clock.now());
   const limiterKey = `tiger:${createHash('sha256').update(account).digest('hex')}`;
   const call: GatewayCall = (method, biz) =>
     gatewayCall(resolved, accessToken, limiterKey, method, biz);

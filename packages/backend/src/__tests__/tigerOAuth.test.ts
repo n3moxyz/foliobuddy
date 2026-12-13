@@ -16,6 +16,7 @@ import {
   TIGER_RETRY_DELAYS_MS,
   TigerOAuthError,
   fetchTigerOAuthSnapshot,
+  listTigerLiveAccounts,
   tigerOAuthConnector,
 } from '../services/brokers/tigerOAuth.js';
 import {
@@ -499,5 +500,50 @@ describe('token secrecy', () => {
     const logged = JSON.stringify(Object.values(logger).flatMap((fn) => vi.mocked(fn).mock.calls));
     expect(logged).not.toContain(CANARY);
     expect(logged).not.toContain(ACCOUNT);
+  });
+});
+
+describe('listTigerLiveAccounts', () => {
+  const rows = [
+    ...accountRows(),
+    { account: '20990003', accountType: 'PAPER', capability: 'RegTMargin', status: 'Funded' },
+  ];
+  function list(token: string, reply: Reply = ok({ items: rows })) {
+    const clock = { now: () => NOW, sleep: async () => undefined };
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+      if (reply instanceof Error) throw reply;
+      return new Response(reply.body, { status: reply.status ?? 200 });
+    });
+    const deps = { fetch, clock, limiter: new FlexRateLimiter(clock) };
+    return { fetch, run: () => listTigerLiveAccounts(token, deps) };
+  }
+
+  it('returns the live universal accounts the token names', async () => {
+    const h = list(TOKEN);
+    expect(await h.run()).toEqual([ACCOUNT]);
+    expect(h.fetch).toHaveBeenCalledTimes(1);
+    const init = h.fetch.mock.calls[0][1]!;
+    expect(JSON.parse(String(init.body)).method).toBe('accounts');
+    expect(new Headers(init.headers).get('authorization')).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it('returns every live universal account when the token names none', async () => {
+    for (const accounts of [undefined, [], 'all', [{ account: ACCOUNT }]])
+      expect(await list(tigerJwt({ accounts })).run()).toEqual([ACCOUNT, '99990002']);
+  });
+
+  it('never returns an account the gateway does not report', async () => {
+    expect(await list(tigerJwt({ accounts: ['12345678'] })).run()).toEqual([]);
+  });
+
+  it('refuses a token that is not read-only before any request', async () => {
+    const h = list(tigerJwt({ scope: `${READ_ONLY_SCOPE} api.trade:write` }));
+    expect((await failure(h.run())).reason).toBe('not-read-only');
+    expect(h.fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a reply it cannot read', async () => {
+    for (const items of [[{ account: ACCOUNT }], [{ account: 'bad id!', accountType: 'STANDARD' }]])
+      expect((await failure(list(TOKEN, ok({ items })).run())).reason).toBe('rejected');
   });
 });
