@@ -415,6 +415,15 @@ export async function saveTigerCredential(
       }
     }
     if (old.accountIdLast4 !== accountIdLast4) return 'account-changed';
+    // Two accounts can end in the same 4 characters, so compare the whole sealed account.
+    // A row that no longer opens has no account to compare: the reconnect repairs it.
+    let oldAccount: string | null = null;
+    try {
+      oldAccount = openTigerSecret(userId, keyring, old).account;
+    } catch {
+      // No cause: the error could come from a call that held the token.
+    }
+    if (oldAccount !== null && oldAccount !== input.account) return 'account-changed';
     // Compare-and-set on the row that was read, so the token revoked below is the token
     // this write replaced.
     const { count } = await prisma.brokerCredential.updateMany({
@@ -525,11 +534,18 @@ export async function fetchStoredTigerSnapshot(
   try {
     const secret = openTigerSecret(userId, keyring, row);
     const grant = await deps.refresh(secret.refreshToken);
-    if (grant.refreshToken !== secret.refreshToken) {
+    const lifetime = grant.refreshLifetimeMs;
+    const expiresAt =
+      lifetime === undefined ? undefined : new Date((deps.now ?? Date.now)() + lifetime);
+    if (grant.refreshToken === secret.refreshToken) {
+      // Tiger kept the refresh token. A lifetime it states still moves the reconnect-by date.
+      if (expiresAt)
+        await prisma.brokerCredential.updateMany({
+          where: { userId, connector: TIGER_OAUTH, iv: Buffer.from(iv) },
+          data: { expiresAt },
+        });
+    } else {
       // Tiger replaced the refresh token. Save the new one before anything else.
-      const lifetime = grant.refreshLifetimeMs;
-      const expiresAt =
-        lifetime === undefined ? undefined : new Date((deps.now ?? Date.now)() + lifetime);
       const next = await rotateTigerSecret(
         userId,
         keyring,

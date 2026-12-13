@@ -259,6 +259,37 @@ describe('Tiger credentials', () => {
       expect(await store.tigerCredentialStatus(BOB)).toBeNull();
     });
 
+    it('refuses a reconnect for another account that ends in the same 4 characters', async () => {
+      const revoke = vi.fn(async () => true);
+      await store.saveTigerCredential(ALICE, tigerInput(), keyring);
+      const before = tigerRow()!;
+      expect(
+        await store.saveTigerCredential(ALICE, tigerInput(ROTATED, '88880001'), keyring, revoke)
+      ).toBe('account-changed');
+      expect(tigerRow()!.iv.equals(before.iv)).toBe(true);
+      expect(revoke).not.toHaveBeenCalled();
+    });
+
+    it('moves the reconnect-by date when Tiger states a lifetime and keeps the token', async () => {
+      await store.saveTigerCredential(ALICE, tigerInput(), keyring);
+      const before = tigerRow()!;
+      const tigerDeps = deps({
+        refresh: async (refreshToken) => ({
+          accessToken: ACCESS,
+          refreshToken,
+          refreshLifetimeMs: 20 * 86_400_000,
+        }),
+      });
+      expect(await store.fetchStoredTigerSnapshot(ALICE, keyring, tigerDeps)).toMatchObject({
+        result: 'ok',
+      });
+      const after = tigerRow()!;
+      expect(after.expiresAt).toEqual(new Date('2027-01-03T02:00:00.000Z'));
+      expect(after.iv.equals(before.iv)).toBe(true);
+      expect(after.lastResult).toBe('ok');
+      expect(tigerDeps.revoke).not.toHaveBeenCalled();
+    });
+
     it('revokes the refresh token a reconnect replaces, never the new one', async () => {
       const revoke = vi.fn(async () => true);
       await store.saveTigerCredential(ALICE, tigerInput(), keyring, revoke);
