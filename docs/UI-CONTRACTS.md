@@ -87,3 +87,18 @@ The rubbish-bin icon and the **Reduce all** actions open Add/Reduce with Reduce 
 Add New, Edit Totals, and Add/Reduce share `PositionAmountInput`, `PositionAssetSummary`, and `PositionCostFields`. Add/Reduce place Balance above the amount and an estimated USD value below it. Only Reduce adds a clickable balance and percentage buttons (default 25%, 50%, 75%, 100%). Its Pencil editor saves four distinct whole percentages (1–100) through `User.reducePercentages` in `/users/me/preferences`. The defaults apply to all current and future positions across devices. Keep the old buttons until saving succeeds. Cancel and Escape discard edits without closing the position dialog. Typed quantities and the selected button stay in sync. The balance shortcut and 100% preserve the exact balance. Keep read-only balances masked. These controls do not submit.
 
 Quantity inputs use the same bordered input, type size, height, padding, and background as cost/proceeds inputs. Amount panels share cost panels' corner radius and padding. Only editable quantities remain visible when value privacy is on.
+
+## Async Feedback (Toasts + Status)
+
+- sonner `AppToaster` (`components/layout/AppToaster.tsx`): raw `theme` (Sonner resolves `system` + tracks OS); Radix `DismissableLayerBranch` prevents toast clicks/focus closing any Radix layer. Keep its Radix pin: `docs/DEPENDENCIES.md`.
+- Toaster `pointer-events-auto` counters modal pointer lock; `top-center` below `sm`, top offset 64px clears `h-14`. Modal FocusScope traps Tab: toasts unreachable by keyboard while a modal is open.
+- `MutationCache.onError` toasts every failed mutation; handlers never fail silently (`console.error`-only catch = bug); copy/refresh/snapshot toast success + failure. Import `toast` from `@/lib/toast`: error toasts stay until dismissed (WCAG 2.2.1). Story: FORET.md.
+- Skeletons announce via `DeferredStatus` (mounts empty); inline errors `role="alert"` + `aria-invalid`/`aria-describedby`.
+- Retry: `QueryErrorNotice` (search: `SearchErrorNotice`). Keep loaded data on refresh failure. Empty states need a successful empty response.
+
+## Design System & Visual Identity
+
+- **Colors**: indigo-tinted neutrals; `--primary` AA-safe as fill, not text. `index.css` fill→text: `.text-primary`→`--primary-text`, `.text-destructive`→`--loss-foreground`, `.text-warning`/`.text-info`→`-foreground` variants (+ `hover:`/`focus:` forms, no revert to fill). Never raw amber/green/blue for semantic text; fills `bg-warning`/`bg-info`; P&L `text-profit`/`text-loss`; chart colors only from `chartColors.ts`, never inline hex; dialog/nav scrims theme-invariant `bg-black/60|40`, never `bg-foreground/*` (dark-mode wash).
+- **Theme**: `themeStore` `light`/`dark`/`system`; `resolveTheme()`+`useThemeEffect` track live OS changes; Clerk `baseTheme: dark` when resolved dark; `index.html` `theme-color` metas both schemes.
+- **Fonts**: Plus Jakarta Sans (body) + JetBrains Mono (numbers); `.skeleton` shimmer everywhere; scrollbars thin 6px rounded thumb; empty states = icon + heading + description + CTA.
+- **HelpTooltip**: `?` on finance terms; controlled open, tap-to-toggle, `stopPropagation` on pointer events (taps must not toggle `CollapsibleCard`). **Sidebar**: Linear-style active state (`border border-primary/30 bg-primary/10 text-primary font-semibold`, no stripe); desktop collapses to persisted 72px icon rail (`foliobuddy-sidebar-collapsed`), mobile full-width drawer.
