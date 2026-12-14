@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.75.2
+
+- Fix the Tiger connection for a Tiger login that has more than one live account. Settings now asks which account FolioBuddy should read. Before, the login failed and asked you to start again.
+
 ## v1.75.1
 
 - Security: a fund's factsheet link must be a web link. Before, a signed-in user could save a script link on a shared fund.

@@ -15,7 +15,7 @@ import {
   TIGER_REFRESH_LIFETIME_MS,
   type TigerGrant,
 } from './tigerAuth.js';
-import { TigerLoginManager, type TigerLoginFailure } from './tigerLogin.js';
+import { TigerLoginManager, type TigerLoginOutcome } from './tigerLogin.js';
 import { listTigerLiveAccounts, tigerOAuthConnector } from './tigerOAuth.js';
 
 /**
@@ -38,20 +38,24 @@ export async function checkTiger(userId: string, keyring: BrokerKeyring): Promis
 }
 
 /**
- * Saves an approved login. The login must cover exactly one live universal account, which
- * the owner picks on Tiger's consent screen. That account is bound to the credential.
+ * Saves an approved login, bound to one live universal account. Without `account` it binds
+ * the only live account the login covers. When the login covers several, it saves nothing
+ * and answers with them, and the owner chooses one in Settings. `account` is that choice:
+ * it comes from the list this function answered with, never from a request.
  */
 export async function completeTigerLogin(
   userId: string,
   grant: TigerGrant,
-  current: () => boolean = () => true
-): Promise<'ok' | 'cancelled' | TigerLoginFailure> {
+  current: () => boolean = () => true,
+  account?: string
+): Promise<TigerLoginOutcome> {
   const keyring = brokerKeyring();
   const clientId = tigerClientId();
   if (!keyring || !clientId) return 'error';
-  const accounts = await listTigerLiveAccounts(grant.accessToken);
+  const accounts =
+    account === undefined ? await listTigerLiveAccounts(grant.accessToken) : [account];
   if (accounts.length === 0) return 'no-account';
-  if (accounts.length > 1) return 'multiple-accounts';
+  if (accounts.length > 1) return { accounts };
   // The gateway call can take a while. A login cancelled meanwhile is not saved.
   if (!current()) return 'cancelled';
   const saved = await saveTigerCredential(

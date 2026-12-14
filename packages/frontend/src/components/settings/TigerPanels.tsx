@@ -39,7 +39,7 @@ export function TigerLoginPanel({ login, cancelling, onCancel }: TigerLoginPanel
           and check that it shows this code:{' '}
           <span className="font-mono font-semibold tracking-wider">{login.userCode}</span>
         </li>
-        <li>Select the one account FolioBuddy should read.</li>
+        <li>Select the account FolioBuddy should read.</li>
         <li>
           Check that the page lists read access only, with no trading permission. Then approve.
         </li>

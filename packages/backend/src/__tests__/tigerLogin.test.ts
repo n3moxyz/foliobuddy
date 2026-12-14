@@ -8,9 +8,10 @@ vi.mock('../lib/logger.js', () => ({
 import { logger } from '../lib/logger.js';
 import type { TigerDeviceLogin, TigerDevicePoll } from '../services/brokers/tigerAuth.js';
 import {
+  TIGER_ACCOUNT_CHOICE_MS,
   TIGER_LOGIN_FAILURE_TTL_MS,
   TigerLoginManager,
-  type TigerLoginFailure,
+  type TigerLoginOutcome,
   TIGER_LOGIN_START_COOLDOWN_MS,
 } from '../services/brokers/tigerLogin.js';
 import { TigerOAuthError } from '../services/brokers/tigerOAuth.js';
@@ -42,6 +43,7 @@ type PollStep = TigerDevicePoll | Error | (() => TigerDevicePoll | Promise<Tiger
 /** A manager on a fake clock: each sleep advances time, so a whole login runs at once. */
 function harness(polls: PollStep[], limit?: number) {
   let time = START;
+  let expire: () => void = () => undefined;
   const sleeps: number[] = [];
   const deps = {
     start: vi.fn(async () => login()),
@@ -51,12 +53,22 @@ function harness(polls: PollStep[], limit?: number) {
       if (step instanceof Error) throw step;
       return typeof step === 'function' ? step() : step;
     }),
-    complete: vi.fn(async (): Promise<'ok' | TigerLoginFailure> => 'ok'),
+    complete: vi.fn(
+      async (
+        _userId: string,
+        _grant: unknown,
+        _current: () => boolean,
+        _account?: string
+      ): Promise<TigerLoginOutcome> => 'ok'
+    ),
     revoke: vi.fn(async () => true),
     clock: {
       now: () => time,
       sleep: async (ms: number) => {
         sleeps.push(ms);
+        // The account choice ends only when a test says so.
+        if (ms === TIGER_ACCOUNT_CHOICE_MS)
+          await new Promise<void>((resolve) => (expire = resolve));
         time += ms;
       },
     },
@@ -66,6 +78,11 @@ function harness(polls: PollStep[], limit?: number) {
     sleeps,
     manager: new TigerLoginManager(deps, limit),
     advance: (ms: number) => (time += ms),
+    /** Ends the account choice, as the 10 minutes would. */
+    expireChoice: async () => {
+      expire();
+      await new Promise((resolve) => setImmediate(resolve));
+    },
   };
 }
 
@@ -92,7 +109,7 @@ describe('TigerLoginManager', () => {
     await h.manager.idle();
     expect(h.sleeps).toEqual([5_000, 5_000, 5_000]);
     expect(h.deps.poll).toHaveBeenCalledWith(login(), CLIENT);
-    expect(h.deps.complete).toHaveBeenCalledWith(ALICE, GRANT, expect.any(Function));
+    expect(h.deps.complete).toHaveBeenCalledWith(ALICE, GRANT, expect.any(Function), undefined);
     expect(h.deps.revoke).not.toHaveBeenCalled();
     expect(h.manager.status(ALICE)).toBeNull();
   });
@@ -181,7 +198,7 @@ describe('TigerLoginManager', () => {
     expect(h.manager.status(ALICE)).toEqual({ state: 'failed', reason: 'login-expired' });
   });
 
-  it.each(['multiple-accounts', 'no-account', 'account-changed'] as const)(
+  it.each(['no-account', 'account-changed'] as const)(
     'revokes the tokens when the login cannot be saved (%s)',
     async (reason) => {
       const h = harness([granted]);
@@ -192,6 +209,105 @@ describe('TigerLoginManager', () => {
       expect(h.manager.status(ALICE)).toEqual({ state: 'failed', reason });
     }
   );
+
+  describe('a login that covers several accounts', () => {
+    const ACCOUNTS = ['88880001', '88880002'];
+    async function choosing() {
+      const h = harness([granted]);
+      h.deps.complete.mockResolvedValueOnce({ accounts: ACCOUNTS });
+      await h.manager.start(ALICE, CLIENT);
+      await h.manager.idle();
+      const view = h.manager.status(ALICE);
+      if (view?.state !== 'choosing') throw new Error('not choosing');
+      return { h, view };
+    }
+
+    it('waits for a choice, and shows account endings only', async () => {
+      const { h, view } = await choosing();
+      expect(view).toEqual({
+        state: 'choosing',
+        choiceId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        accounts: [{ last4: '0001' }, { last4: '0002' }],
+        expiresAt: new Date(START + 5_000 + TIGER_ACCOUNT_CHOICE_MS).toISOString(),
+      });
+      const shown = inspect(view, { depth: 8 });
+      for (const secret of [...ACCOUNTS, REFRESH, GRANT.accessToken])
+        expect(shown).not.toContain(secret);
+      expect(h.deps.revoke).not.toHaveBeenCalled();
+      // A second start answers with the same choice, and starts no new login.
+      expect(await h.manager.start(ALICE, CLIENT)).toEqual(view);
+      expect(h.deps.start).toHaveBeenCalledTimes(1);
+    });
+
+    it('saves the chosen account', async () => {
+      const { h, view } = await choosing();
+      expect(await h.manager.choose(ALICE, view.choiceId, 1)).toBe('ok');
+      expect(h.deps.complete).toHaveBeenLastCalledWith(
+        ALICE,
+        GRANT,
+        expect.any(Function),
+        '88880002'
+      );
+      expect(h.manager.status(ALICE)).toBeNull();
+      expect(h.deps.revoke).not.toHaveBeenCalled();
+      // The deadline finds the tokens saved, and leaves them alone.
+      await h.expireChoice();
+      expect(h.deps.revoke).not.toHaveBeenCalled();
+      expect(h.manager.status(ALICE)).toBeNull();
+    });
+
+    it('refuses a wrong choice id, a wrong position and a second choice', async () => {
+      const { h, view } = await choosing();
+      expect(await h.manager.choose(ALICE, 'another-id', 0)).toBe('gone');
+      expect(await h.manager.choose(BOB, view.choiceId, 0)).toBe('gone');
+      expect(await h.manager.choose(ALICE, view.choiceId, 2)).toBe('invalid');
+      let release: (outcome: TigerLoginOutcome) => void = () => undefined;
+      h.deps.complete.mockImplementationOnce(
+        () => new Promise<TigerLoginOutcome>((resolve) => (release = resolve))
+      );
+      const first = h.manager.choose(ALICE, view.choiceId, 0);
+      expect(await h.manager.choose(ALICE, view.choiceId, 1)).toBe('busy');
+      release('ok');
+      expect(await first).toBe('ok');
+      expect(h.deps.complete).toHaveBeenCalledTimes(2);
+    });
+
+    it('revokes the tokens when the chosen account cannot be saved', async () => {
+      const { h, view } = await choosing();
+      h.deps.complete.mockResolvedValueOnce('account-changed');
+      expect(await h.manager.choose(ALICE, view.choiceId, 0)).toBe('ok');
+      expect(h.deps.revoke).toHaveBeenCalledWith(CLIENT, REFRESH);
+      expect(h.manager.status(ALICE)).toEqual({ state: 'failed', reason: 'account-changed' });
+    });
+
+    it('revokes the tokens when the user cancels', async () => {
+      const { h, view } = await choosing();
+      await h.manager.cancel(ALICE);
+      expect(h.deps.revoke).toHaveBeenCalledTimes(1);
+      expect(h.deps.revoke).toHaveBeenCalledWith(CLIENT, REFRESH);
+      expect(h.manager.status(ALICE)).toBeNull();
+      expect(await h.manager.choose(ALICE, view.choiceId, 0)).toBe('gone');
+      await h.expireChoice();
+      expect(h.deps.revoke).toHaveBeenCalledTimes(1);
+      expect(h.deps.complete).toHaveBeenCalledTimes(1);
+    });
+
+    it('revokes the tokens when no one chooses in time', async () => {
+      const { h, view } = await choosing();
+      await h.expireChoice();
+      expect(h.deps.revoke).toHaveBeenCalledWith(CLIENT, REFRESH);
+      expect(h.manager.status(ALICE)).toEqual({ state: 'failed', reason: 'login-expired' });
+      expect(await h.manager.choose(ALICE, view.choiceId, 0)).toBe('gone');
+    });
+
+    it('counts a waiting choice against the login limit', async () => {
+      const h = harness([granted], 1);
+      h.deps.complete.mockResolvedValueOnce({ accounts: ACCOUNTS });
+      await h.manager.start(ALICE, CLIENT);
+      await h.manager.idle();
+      expect(await h.manager.start(BOB, CLIENT)).toBe('full');
+    });
+  });
 
   it('revokes the tokens when saving throws, and reports a fixed code', async () => {
     const h = harness([granted, granted]);

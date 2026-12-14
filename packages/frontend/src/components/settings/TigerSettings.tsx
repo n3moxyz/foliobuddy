@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { DeferredStatus } from '@/components/ui/deferred-status';
 import { QueryErrorNotice } from '@/components/ui/QueryErrorNotice';
 import type { Feedback } from './IbkrFlexForm';
+import { TigerAccountPanel } from './TigerAccountPanel';
 import { ConnectedTiger, TigerLoginPanel } from './TigerPanels';
 
 export const TIGER_QUERY_KEY = ['brokers', 'tiger'] as const;
@@ -27,15 +28,23 @@ export function TigerSettings() {
   const status = useQuery({
     queryKey: TIGER_QUERY_KEY,
     queryFn: api.getTigerStatus,
-    // The server waits for the approval, or runs a check. Poll until it finishes.
+    // The server waits for the approval or the account choice, or runs a check. Poll until
+    // it finishes.
     refetchInterval: ({ state: { data } }) =>
-      data?.testing || data?.login?.state === 'pending' ? TIGER_POLL_MS : false,
+      data?.testing || data?.login?.state === 'pending' || data?.login?.state === 'choosing'
+        ? TIGER_POLL_MS
+        : false,
     // The owner approves in another tab, and the poll pauses while this tab is hidden.
     // Read once on the way back, so the result shows at once.
     refetchOnWindowFocus: true,
   });
   // Each action shows its own error in this section, so the global toast stays quiet.
   const start = useMutation({ meta: { showsOwnError: true }, mutationFn: api.startTigerLogin });
+  const choose = useMutation({
+    meta: { showsOwnError: true },
+    mutationFn: (choice: { choiceId: string; index: number }) =>
+      api.chooseTigerAccount(choice.choiceId, choice.index),
+  });
   const cancel = useMutation({ meta: { showsOwnError: true }, mutationFn: api.cancelTigerLogin });
   const check = useMutation({ meta: { showsOwnError: true }, mutationFn: api.testTiger });
   const disconnect = useMutation({
@@ -81,6 +90,12 @@ export function TigerSettings() {
     change(
       "Couldn't start the Tiger login",
       () => start.mutateAsync(),
+      (answer) => answer
+    );
+  const chooseAccount = (choiceId: string, index: number) =>
+    change(
+      "Couldn't connect the account",
+      () => choose.mutateAsync({ choiceId, index }),
       (answer) => answer
     );
   const cancelLogin = () =>
@@ -134,6 +149,17 @@ export function TigerSettings() {
         <TigerLoginPanel
           login={login}
           cancelling={cancel.isPending}
+          onCancel={() => void cancelLogin()}
+        />
+      ) : login?.state === 'choosing' ? (
+        <TigerAccountPanel
+          // A new login offers a new list, so the choice starts again.
+          key={login.choiceId}
+          login={login}
+          linkedLast4={data.connected ? data.accountIdLast4 : null}
+          connecting={choose.isPending}
+          cancelling={cancel.isPending}
+          onChoose={(index) => void chooseAccount(login.choiceId, index)}
           onCancel={() => void cancelLogin()}
         />
       ) : data.connected ? (

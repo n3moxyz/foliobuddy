@@ -237,16 +237,93 @@ describe('login', () => {
     expect(tigerRow(BOB)).toBeUndefined();
   });
 
-  it.each([
-    ['several accounts', [ACCOUNT, '99990002'], 'multiple-accounts'],
-    ['no live account', [], 'no-account'],
-  ])('saves nothing and revokes the tokens for %s', async (_label, accounts, reason) => {
-    mocks.liveAccounts.mockResolvedValue(accounts);
+  it('saves nothing and revokes the tokens for no live account', async () => {
+    mocks.liveAccounts.mockResolvedValue([]);
     await connect();
     const response = record(await request(app).get(PATH).expect(200));
-    expect(response.body).toMatchObject({ connected: false, login: { state: 'failed', reason } });
+    expect(response.body).toMatchObject({
+      connected: false,
+      login: { state: 'failed', reason: 'no-account' },
+    });
     expect(tigerRow()).toBeUndefined();
     expect(mocks.revoke).toHaveBeenCalledWith(CLIENT, REFRESH);
+  });
+
+  describe('a login that covers several accounts', () => {
+    const OTHER = '99990002';
+    async function choosing() {
+      mocks.liveAccounts.mockResolvedValue([OTHER, ACCOUNT]);
+      await connect();
+      const { login } = record(await request(app).get(PATH).expect(200)).body;
+      return login as { state: string; choiceId: string };
+    }
+    const choose = (body: object) => request(app).post(`${PATH}/login/account`).send(body);
+
+    it('waits for the owner to choose, and shows account endings only', async () => {
+      const login = await choosing();
+      expect(login).toEqual({
+        state: 'choosing',
+        choiceId: expect.any(String),
+        accounts: [{ last4: '0002' }, { last4: '0001' }],
+        expiresAt: '2026-12-14T02:10:00.000Z',
+      });
+      expect(tigerRow()).toBeUndefined();
+      expect(mocks.revoke).not.toHaveBeenCalled();
+      for (const text of seen) expect(text).not.toContain(OTHER);
+    });
+
+    it('saves the chosen account and checks the connection', async () => {
+      const login = await choosing();
+      const response = record(await choose({ choiceId: login.choiceId, index: 1 }).expect(200));
+      await settle();
+      expect(response.body).toMatchObject({ connected: true, accountIdLast4: '0001', login: null });
+      expect(mocks.liveAccounts).toHaveBeenCalledTimes(1);
+      expect(mocks.fetchSnapshot).toHaveBeenCalledWith({ accessToken: ACCESS, account: ACCOUNT });
+      expect(mocks.revoke).not.toHaveBeenCalled();
+      expect(record(await request(app).get(PATH).expect(200)).body.lastResult).toBe('ok');
+    });
+
+    it('refuses a bad choice and another user', async () => {
+      const login = await choosing();
+      record(await choose({ choiceId: login.choiceId, index: 2 }).expect(400));
+      record(await choose({ choiceId: login.choiceId, index: -1 }).expect(400));
+      record(await choose({ choiceId: 'not-a-uuid', index: 0 }).expect(400));
+      record(await choose({ choiceId: login.choiceId, account: ACCOUNT }).expect(400));
+      record(
+        await choose({ choiceId: '7b0e7a36-5a0c-4c5e-9f0e-0c1f5b1b2a3d', index: 0 }).expect(409)
+      );
+      record(await choose({ choiceId: login.choiceId, index: 0 }).set(as(BOB)).expect(409));
+      expect(tigerRow()).toBeUndefined();
+      expect(tigerRow(BOB)).toBeUndefined();
+    });
+
+    it('revokes the tokens when the owner cancels the choice', async () => {
+      const login = await choosing();
+      record(await request(app).delete(`${PATH}/login`).expect(204));
+      expect(mocks.revoke).toHaveBeenCalledWith(CLIENT, REFRESH);
+      record(await choose({ choiceId: login.choiceId, index: 0 }).expect(409));
+      expect(tigerRow()).toBeUndefined();
+    });
+
+    it('refuses a reconnect choice of another account, and keeps the saved one', async () => {
+      await connect();
+      const saved = { ...tigerRow()! };
+      const login = await choosing();
+      record(await choose({ choiceId: login.choiceId, index: 0 }).expect(200));
+      expect(record(await request(app).get(PATH).expect(200)).body).toMatchObject({
+        connected: true,
+        accountIdLast4: '0001',
+        login: { state: 'failed', reason: 'account-changed' },
+      });
+      expect(tigerRow()).toEqual(saved);
+      expect(mocks.revoke).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers a check with 409 while the choice waits', async () => {
+      await connect();
+      await choosing();
+      record(await request(app).post(`${PATH}/test`).expect(409));
+    });
   });
 
   it('refuses a reconnect that reads another account, and keeps the saved one', async () => {
