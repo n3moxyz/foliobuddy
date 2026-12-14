@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.75.3
+
+- Fix the Tiger connection check. It failed for every account, because Tiger refuses one asset type that FolioBuddy asked about (futures options).
+
 ## v1.75.2
 
 - Fix the Tiger connection for a Tiger login that has more than one live account. Settings now asks which account FolioBuddy should read. Before, the login failed and asked you to start again.

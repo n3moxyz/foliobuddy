@@ -130,7 +130,7 @@ describe('fetchTigerOAuthSnapshot', () => {
     expect(h.requests.map((r) => r.biz)).toEqual([
       {},
       { account: ACCOUNT, sec_type: 'STK' },
-      ...['OPT', 'WAR', 'IOPT', 'FUT', 'FOP', 'FUND', 'CC'].map((secType) => ({
+      ...['OPT', 'WAR', 'IOPT', 'FUT', 'FUND', 'CC'].map((secType) => ({
         account: ACCOUNT,
         sec_type: secType,
       })),
@@ -433,6 +433,23 @@ describe('gateway failures', () => {
     );
     expect(error).toMatchObject({ reason: 'unsupported', message: M.tooLarge });
     expect(sentChunks).toBeLessThan(10);
+  });
+
+  it('never asks for futures options, which the real gateway refuses', async () => {
+    const h = harness(happy());
+    await h.run();
+    expect(h.requests.map((r) => r.biz.sec_type)).not.toContain('FOP');
+  });
+
+  it('logs which read Tiger refused, by method and code only', async () => {
+    const h = harness([accounts, positions, code(1010, `sec_type unsupported for ${ACCOUNT}`)]);
+    await expect(h.run()).rejects.toMatchObject({ reason: 'rejected' });
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith('Tiger gateway refused a request', {
+      method: 'positions',
+      secType: TIGER_NON_STOCK_SEC_TYPES[0],
+      code: 1010,
+    });
+    expect(inspect(vi.mocked(logger.warn).mock.calls, { depth: 8 })).not.toContain(ACCOUNT);
   });
 
   it('passes on a snapshot refusal from the mapper', async () => {

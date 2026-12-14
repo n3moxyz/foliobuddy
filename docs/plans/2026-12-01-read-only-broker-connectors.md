@@ -370,7 +370,7 @@ Files under `packages/backend/src/services/brokers/`:
 
 1. `accounts`: the saved account must be in the token's grant, listed once, with `accountType` `STANDARD`. Paper and global accounts get a 422.
 2. `positions` (`sec_type` `STK`). `readStartedAt` is when this read started.
-3. `positions` once for each other class: `OPT`, `WAR`, `IOPT`, `FUT`, `FOP`, `FUND` and `CC`. Any row with a non-zero `positionQty` gets a 422. A closed row (quantity 0) is ignored.
+3. `positions` once for each other class: `OPT`, `WAR`, `IOPT`, `FUT`, `FUND` and `CC`. `FOP` was on this list until the first real read (v1.75.3): the gateway refuses it with code 1010 (`sec_type unsupported value`), which failed the whole read. Futures options sit in the futures segment, which must hold no value and no cash. Any row with a non-zero `positionQty` gets a 422. A closed row (quantity 0) is ignored.
 4. `prime_assets`.
 5. `positions` (`STK`) again. `asOf` is when this read ended. Both stock reads must show the same contracts, quantities and costs, or the sync gets a 409 "sync again".
 6. `filled_orders` (`sec_type` `STK`) from `asOf` − 90 days to `asOf`, following `nextPageToken`. `executionsFrom` is the start of that window.

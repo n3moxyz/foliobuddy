@@ -32,8 +32,12 @@ export const TIGER_MAX_ORDER_PAGES = 20;
 /**
  * Every non-stock `sec_type` Tiger's positions read takes, except `CASH` (currency balances,
  * which `prime_assets` covers). Each is read on its own and must hold nothing.
+ *
+ * `FOP` (futures options) is not here. Tiger's docs list it, but the real gateway refuses it
+ * with code 1010, which failed every read. Futures options sit in the futures segment, and
+ * the snapshot refuses an account whose futures segment holds any value or cash.
  */
-export const TIGER_NON_STOCK_SEC_TYPES = ['OPT', 'WAR', 'IOPT', 'FUT', 'FOP', 'FUND', 'CC'];
+export const TIGER_NON_STOCK_SEC_TYPES = ['OPT', 'WAR', 'IOPT', 'FUT', 'FUND', 'CC'];
 /** Tiger's advice for rate-limit replies: wait 1 s, 2 s, then 4 s. */
 export const TIGER_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
 /** The gateway reads `timestamp` as China/Singapore time (UTC+8, no daylight saving). */
@@ -274,7 +278,17 @@ async function gatewayOnce(
     if (error instanceof TigerOAuthError) throw error;
     throw failure.rejected();
   }
-  if (envelope.code !== 0) return settle(codeFailure(envelope.code));
+  if (envelope.code !== 0) {
+    const outcome = codeFailure(envelope.code);
+    // Tiger's code and our own request names only: they say which read Tiger refused.
+    if (!(outcome instanceof Transient))
+      logger.warn('Tiger gateway refused a request', {
+        method,
+        secType: typeof biz.sec_type === 'string' ? biz.sec_type : undefined,
+        code: envelope.code,
+      });
+    return settle(outcome);
+  }
   if (typeof envelope.data !== 'string') return envelope.data;
   try {
     return parseGatewayJson(envelope.data);
