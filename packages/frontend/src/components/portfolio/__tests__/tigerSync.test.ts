@@ -5,6 +5,7 @@ import {
   brokerCashName,
   canSyncTiger,
   isOwnedTigerPosition,
+  isTigerCashPosition,
   tigerSyncChanges,
   tigerSyncFailure,
 } from '../tigerSync';
@@ -51,6 +52,14 @@ describe('Tiger sync helpers', () => {
     expect(isOwnedTigerPosition(position({ storageLocation: 'IBKR' }))).toBe(false);
     expect(isOwnedTigerPosition(position({ custodyOf: 'Sam' }))).toBe(false);
     expect(isOwnedTigerPosition(position({ asset: { category: 'UNIT_TRUST' } }))).toBe(false);
+  });
+
+  it('finds the synced Tiger cash record, and no other cash record', () => {
+    const tigerCash = position({ asset: { category: 'CASH' }, ibkrCash: cash([]) });
+    expect(isTigerCashPosition(tigerCash)).toBe(true);
+    expect(isTigerCashPosition(position({ asset: { category: 'CASH' } }))).toBe(false);
+    expect(isTigerCashPosition({ ...tigerCash, storageLocation: 'IBKR' } as Position)).toBe(false);
+    expect(isTigerCashPosition({ ...tigerCash, custodyOf: 'Sam' } as Position)).toBe(false);
   });
 
   it('names a synced cash record after its broker', () => {

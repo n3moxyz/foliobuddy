@@ -94,6 +94,8 @@ interface PositionTableProps {
   positions: Position[];
   /** One owned account anchor shares the browser's Codex chat across IBKR entry points. */
   ibkrSyncAnchor?: Position;
+  /** The owned Tiger cash record, from the whole portfolio. Sync Tiger compares against it. */
+  tigerSyncAnchor?: Position;
   currency?: 'USD' | 'SGD';
   fxRate?: number;
   usdFxRates?: UsdFxRatesByCurrency;
@@ -161,6 +163,7 @@ function slugifySectionLabel(label: string) {
 export function PositionTable({
   positions,
   ibkrSyncAnchor,
+  tigerSyncAnchor,
   currency = 'USD',
   fxRate = 1,
   usdFxRates,
@@ -890,9 +893,6 @@ export function PositionTable({
       groupBy === 'broker' &&
       sectionPositions.length > 0 &&
       sectionPositions.every(isOwnedTigerPosition);
-    const tigerCash = tigerGroup
-      ? sectionPositions.find((position) => position.asset.category === 'CASH')
-      : undefined;
     const hasSync = !!syncPosition || tigerGroup;
     const groupPnL = calculatePositionGroupPnL(sectionPositions);
     const formattedGroupPnL =
@@ -951,7 +951,7 @@ export function PositionTable({
         )}
         {tigerGroup && (
           <div className="ml-auto pb-1 empty:hidden sm:pb-0">
-            <TigerSyncButton cashPosition={tigerCash} />
+            <TigerSyncButton cashPosition={tigerSyncAnchor} />
           </div>
         )}
       </div>

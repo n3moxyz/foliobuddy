@@ -18,6 +18,13 @@ export function isOwnedTigerPosition(position: Position) {
   );
 }
 
+/** The owned Tiger cash record that a sync saved the account's cash and debt on. */
+export function isTigerCashPosition(position: Position) {
+  return (
+    isOwnedTigerPosition(position) && position.asset.category === 'CASH' && !!position.ibkrCash
+  );
+}
+
 /** The synced cash record of a broker account shows as "<broker> Cash & Debt". */
 export function brokerCashName(position: Position): string | undefined {
   if (!position.ibkrCash) return undefined;

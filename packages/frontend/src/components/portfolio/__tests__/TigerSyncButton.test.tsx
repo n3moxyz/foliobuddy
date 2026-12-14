@@ -6,7 +6,7 @@ import { api } from '@/lib/api';
 import { ApiError } from '@/lib/apiError';
 import { installAuthSession } from '@/lib/authSession';
 import { usePrivacyStore } from '@/stores/privacyStore';
-import type { TigerStatus, TigerSyncResult, TigerSyncStatus } from '@/lib/types';
+import type { Position, TigerStatus, TigerSyncResult, TigerSyncStatus } from '@/lib/types';
 import { TigerSyncButton } from '../TigerSyncButton';
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -75,11 +75,11 @@ const RESULT: TigerSyncResult = {
   cash: CASH,
 };
 
-function mount() {
+function mount(cashPosition?: Position) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <TigerSyncButton />
+      <TigerSyncButton cashPosition={cashPosition} />
     </QueryClientProvider>
   );
 }
@@ -131,6 +131,25 @@ describe('Sync Tiger', () => {
     expect(await screen.findByText('Saved and verified')).toBeInTheDocument();
     expect(api.applyTigerSync).toHaveBeenCalledWith(STATE, expect.anything());
     expect(toast.success).toHaveBeenCalledWith('Tiger synced and verified');
+  });
+
+  it('compares cash against the saved Tiger cash record', async () => {
+    const saved = {
+      ibkrCash: {
+        ...CASH,
+        balances: [
+          { currency: 'USD', cashBalance: 1234.5, fxRateToUsd: 1 },
+          { currency: 'HKD', cashBalance: 80, fxRateToUsd: 0.128 },
+        ],
+      },
+    } as Position;
+    mount(saved);
+    fireEvent.click(await syncButton());
+    await screen.findByText('Review the changes');
+    // USD is unchanged, so it is not listed. HKD left the account, so it is.
+    expect(screen.queryByText('USD Cash / Debt')).not.toBeInTheDocument();
+    expect(screen.getByText('HKD Cash / Debt')).toBeInTheDocument();
+    expect(screen.getByText(/No balance reported/)).toBeInTheDocument();
   });
 
   it('hides money and quantities in the review when values are hidden', async () => {
