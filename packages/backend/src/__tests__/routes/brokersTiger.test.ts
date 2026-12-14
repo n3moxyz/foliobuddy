@@ -249,6 +249,21 @@ describe('login', () => {
     expect(mocks.revoke).toHaveBeenCalledWith(CLIENT, REFRESH);
   });
 
+  it('offers a repeated account once, and refuses an absurd number of accounts', async () => {
+    mocks.liveAccounts.mockResolvedValue([ACCOUNT, ACCOUNT]);
+    await connect();
+    expect(record(await request(app).get(PATH).expect(200)).body).toMatchObject({
+      connected: true,
+      login: null,
+    });
+    mocks.liveAccounts.mockResolvedValue(Array.from({ length: 21 }, (_, i) => `8888${1000 + i}`));
+    await connect();
+    expect(record(await request(app).get(PATH).expect(200)).body.login).toEqual({
+      state: 'failed',
+      reason: 'rejected',
+    });
+  });
+
   describe('a login that covers several accounts', () => {
     const OTHER = '99990002';
     async function choosing() {

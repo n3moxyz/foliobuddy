@@ -37,6 +37,9 @@ export async function checkTiger(userId: string, keyring: BrokerKeyring): Promis
   });
 }
 
+/** The most live accounts one login may offer for the owner's choice. */
+export const MAX_TIGER_ACCOUNT_CHOICES = 20;
+
 /**
  * Saves an approved login, bound to one live universal account. Without `account` it binds
  * the only live account the login covers. When the login covers several, it saves nothing
@@ -53,8 +56,12 @@ export async function completeTigerLogin(
   const clientId = tigerClientId();
   if (!keyring || !clientId) return 'error';
   const accounts =
-    account === undefined ? await listTigerLiveAccounts(grant.accessToken) : [account];
+    account === undefined
+      ? [...new Set(await listTigerLiveAccounts(grant.accessToken))]
+      : [account];
   if (accounts.length === 0) return 'no-account';
+  // More than the route lets the owner choose from. No real login looks like this.
+  if (accounts.length > MAX_TIGER_ACCOUNT_CHOICES) return 'rejected';
   if (accounts.length > 1) return { accounts };
   // The gateway call can take a while. A login cancelled meanwhile is not saved.
   if (!current()) return 'cancelled';

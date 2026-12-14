@@ -26,6 +26,7 @@ import {
   checkTiger,
   disconnectTiger,
   tigerLogins,
+  MAX_TIGER_ACCOUNT_CHOICES,
 } from '../services/brokers/tigerConnection.js';
 import { TigerOAuthError } from '../services/brokers/tigerOAuth.js';
 
@@ -264,10 +265,16 @@ router.post(
   })
 );
 
-const tigerChoiceSchema = z.object({
-  choiceId: z.string().uuid(),
-  index: z.number().int().min(0).max(99),
-});
+const tigerChoiceSchema = z
+  .object({
+    choiceId: z.string().uuid(),
+    index: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_TIGER_ACCOUNT_CHOICES - 1),
+  })
+  .strict();
 
 /**
  * Chooses the account for a login that covers several live accounts. The body names the
