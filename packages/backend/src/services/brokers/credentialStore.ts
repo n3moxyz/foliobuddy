@@ -304,8 +304,9 @@ export interface TigerStatus {
  * (`connectedAt`) for the same account. Call it inside the transaction that writes the
  * snapshot. The row lock makes a disconnect wait until that transaction ends, so a
  * disconnect cannot land between this check and the write. A connection already deleted,
- * or deleted and made again, answers false. A reconnect keeps the row: the caller drops
- * its held snapshot when a login starts.
+ * or deleted and made again, answers false. The lock does not stop a token refresh or a
+ * reconnect, which update the row and keep it. Neither can change the account, and the
+ * caller drops its held snapshot when a login starts.
  */
 export async function tigerConnectionHeld(
   tx: Pick<Transaction, '$queryRaw'>,

@@ -221,6 +221,9 @@ describe('Tiger reconciliation', () => {
     const snapshot = (executions: (typeof sale)[]) => tigerSnapshot({ holdings: [], executions });
     const closed = tx([linked(), tigerCashRow()]);
     await applied(closed, snapshot([sale]));
+    // The saved run keeps the holdings and cash, never the broker's trade list.
+    expect(closed.runs[0].source.executions).toEqual([]);
+    expect(JSON.stringify(closed.runs[0])).not.toContain(sale.id);
     expect(closed.positions[0]).toMatchObject({
       quantity: 0,
       ibkrContractId: 7001,

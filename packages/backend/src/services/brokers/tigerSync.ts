@@ -67,7 +67,7 @@ type Ready = {
   applying: boolean;
 };
 /** `result` is a fixed connection result code. `message` is a fixed or reconcile refusal text. */
-type Failed = { state: 'failed'; result?: BrokerResult; message?: string };
+type Failed = { state: 'failed'; expiresAt: number; result?: BrokerResult; message?: string };
 type Session = Reading | Ready | Failed;
 
 const sessions = new Map<string, Session>();
@@ -88,7 +88,10 @@ export type TigerSyncStatus =
 
 function sweep(now: number) {
   for (const [userId, session] of sessions)
-    if (session.state === 'ready' && session.expiresAt <= now && !session.applying)
+    if (
+      (session.state === 'failed' && session.expiresAt <= now) ||
+      (session.state === 'ready' && session.expiresAt <= now && !session.applying)
+    )
       sessions.delete(userId);
 }
 
@@ -149,8 +152,13 @@ async function readAndPreview(
 ): Promise<void> {
   // A cancel, a disconnect or a new login replaced this read: its result is dropped.
   const current = () => sessions.get(userId) === reading;
-  const fail = (failure: Omit<Failed, 'state'>) => {
-    if (current()) sessions.set(userId, { state: 'failed', ...failure });
+  const fail = (failure: Omit<Failed, 'state' | 'expiresAt'>) => {
+    if (current())
+      sessions.set(userId, {
+        state: 'failed',
+        expiresAt: now() + TIGER_PREVIEW_TTL_MS,
+        ...failure,
+      });
   };
   try {
     if (!deps) return fail({ message: MESSAGES.failed });

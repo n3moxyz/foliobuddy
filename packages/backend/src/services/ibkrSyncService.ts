@@ -472,6 +472,9 @@ export async function reconcileIbkrInTransaction(
       ? validateIbkrCapture(options.input).capture
       : manualIbkrCashSchema.parse(options.input));
   const captureHash = hash({ kind: options.kind, cashPositionId: options.cashPositionId, source });
+  // A fetched snapshot is saved without its trade list. The run keeps the holdings and cash
+  // the review showed, and no more of the broker's reply. The hash covers the whole read.
+  const savedSource = fetched ? { ...fetched, executions: [] } : source;
   const prior = await tx.ibkrSyncRun.findUnique({
     where: { userId_captureHash: { userId, captureHash } },
   });
@@ -554,7 +557,7 @@ export async function reconcileIbkrInTransaction(
     captureHash,
     before,
     after,
-    source,
+    source: savedSource,
     ...(statements && {
       statementReport: statements.report?.toISOString() ?? null,
       statements: statementEvidence(fromStatement.values()),
@@ -607,7 +610,7 @@ export async function reconcileIbkrInTransaction(
       // An IBKR run leaves the column to its database default ('IBKR'), so the saved IBKR
       // data stays exactly what it was before runs had a location.
       ...(location !== IBKR && { storageLocation: location }),
-      source: json(source),
+      source: json(savedSource),
       before: json(before),
       after: json(readback),
     },

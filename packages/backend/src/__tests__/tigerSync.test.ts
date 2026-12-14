@@ -156,6 +156,17 @@ describe('preview', () => {
     expect(tigerSyncStatus(SYNC_USER).state).toBe('failed');
   });
 
+  it('forgets a failed read after the preview lifetime', async () => {
+    startTigerSyncPreview(SYNC_USER, KEYRING, null);
+    await tigerJobQueue.idle();
+    expect(tigerSyncStatus(SYNC_USER, Date.now() + TIGER_PREVIEW_TTL_MS - 1_000).state).toBe(
+      'failed'
+    );
+    expect(tigerSyncStatus(SYNC_USER, Date.now() + TIGER_PREVIEW_TTL_MS + 1_000)).toEqual({
+      state: 'idle',
+    });
+  });
+
   it('refuses a snapshot that names no account or another storage location', async () => {
     state.fetch.mockResolvedValue(ok(tigerSnapshot({ accountRef: undefined })));
     await preview();

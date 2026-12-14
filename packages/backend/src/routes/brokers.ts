@@ -260,7 +260,7 @@ function requireTigerAdmin(userId: string) {
 /** A reconnect in progress may replace the credential. See the login route. */
 function requireNoTigerLogin(userId: string) {
   const login = tigerLogins.status(userId)?.state;
-  if (login === 'pending' || login === 'choosing')
+  if (login === 'pending' || login === 'choosing' || tigerLogins.isStarting(userId))
     throw new AppError(MESSAGES.tigerLoginWaiting, 409);
 }
 

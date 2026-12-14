@@ -93,6 +93,11 @@ export class TigerLoginManager {
   ) {}
 
   /** The user's login in progress, or why the last one failed. */
+  /** True while this user's login start is still in flight, before it shows in `status`. */
+  isStarting(userId: string): boolean {
+    return this.starting.has(userId);
+  }
+
   status(userId: string): TigerLoginView | null {
     const entry = this.entries.get(userId);
     if (!entry) return null;

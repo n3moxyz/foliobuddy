@@ -9,6 +9,7 @@ import { AppError } from '../../middleware/errorHandler.js';
 const mocks = vi.hoisted(() => ({
   status: vi.fn(),
   loginStatus: vi.fn(),
+  loginStarting: vi.fn(),
   queueHas: vi.fn(),
   sync: {
     applyTigerSync: vi.fn(),
@@ -40,7 +41,13 @@ vi.mock('../../services/brokers/tigerConnection.js', async (importOriginal) => {
   return {
     ...real,
     disconnectTiger: mocks.disconnect,
-    tigerLogins: { status: mocks.loginStatus, start: vi.fn(), cancel: vi.fn(), choose: vi.fn() },
+    tigerLogins: {
+      status: mocks.loginStatus,
+      isStarting: mocks.loginStarting,
+      start: vi.fn(),
+      cancel: vi.fn(),
+      choose: vi.fn(),
+    },
   };
 });
 
@@ -72,6 +79,7 @@ beforeEach(() => {
   process.env.ADMIN_USER_IDS = OWNER;
   mocks.status.mockResolvedValue({ connector: 'tiger-oauth', accountIdLast4: '0001' });
   mocks.loginStatus.mockReturnValue(null);
+  mocks.loginStarting.mockReturnValue(false);
   mocks.queueHas.mockReturnValue(false);
   mocks.sync.tigerSyncReading.mockReturnValue(false);
   mocks.sync.tigerSyncStatus.mockReturnValue({ state: 'reading' });
@@ -115,6 +123,14 @@ describe('preview', () => {
   it('answers 404 without a saved connection', async () => {
     mocks.status.mockResolvedValue(null);
     await request(app).post(`${PATH}/sync/preview`).send({}).expect(404);
+  });
+
+  it('answers 409 while a login start is still in flight', async () => {
+    mocks.loginStarting.mockReturnValue(true);
+    await request(app).post(`${PATH}/sync/preview`).send({}).expect(409);
+    await request(app).post(`${PATH}/sync/apply`).send({ previewState: STATE }).expect(409);
+    expect(mocks.sync.startTigerSyncPreview).not.toHaveBeenCalled();
+    expect(mocks.sync.applyTigerSync).not.toHaveBeenCalled();
   });
 
   it.each(['pending', 'choosing'])('answers 409 while a login is %s', async (state) => {
