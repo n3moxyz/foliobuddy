@@ -1,6 +1,6 @@
 # Read-only broker connectors (IBKR Flex, Tiger OAuth2)
 
-Status: in progress. Phase 1, Phase 2 steps 1 and 2 (with the Settings form) and Phase 3 step 1 are built. Phase 2 step 3 is built and collecting its 3 daily comparisons. Its first comparison led to statement costs (built 2026-12-03). Decisions A and B are decided.
+Status: in progress. Phase 1, Phase 2 steps 1 and 2 (with the Settings form) and Phase 3 steps 1 to 3 are built. Phase 2 step 3 is built and collecting its 3 daily comparisons. Its first comparison led to statement costs (built 2026-12-03). Decisions A and B are decided.
 
 ## The rule
 
@@ -346,7 +346,7 @@ Phase 0 passed, so Phase 3 uses the OAuth2 path. The statement path stays a fall
 
 1. ✅ **Done 2026-12-02.** `brokers/tigerOAuth.ts`: gateway reads (accounts, positions, prime_assets, filled_orders) with an access token → `BrokerSnapshot`. Fail closed on non-stock holdings, unknown markets, shorts and cash or securities that do not tally. → `tigerOAuth.test.ts` and `tigerSnapshot.test.ts`, with synthetic fixtures (`__tests__/helpers/tiger.ts`). Details below.
 2. ✅ **Done 2026-12-14.** Credential storage: the owner connects Tiger in Settings through the device flow, requesting only the read scopes. The backend stores the refresh token in Phase 2's credential table and refreshes access tokens itself. Settings shows a reconnect-by date and warns before the refresh token expires. The credential is bound to the Tiger account chosen at connect time. Details below.
-3. Reconciliation: parameterize the storage location (with the Tiger contract-id and cash columns, a migration). → verify: a Tiger run changes only `storageLocation = 'Tiger'` rows, an IBKR run never touches them, and restore works.
+3. ✅ **Done 2026-12-15.** Reconciliation: the sync pipeline takes a storage location, and "Sync Tiger" on the Tiger broker group runs a server-read Tiger snapshot through preview, review, apply, checkpoint, verify and restore. A Tiger run changes only `storageLocation = 'Tiger'` rows, an IBKR run never touches them, and restore works (`tigerReconcile.test.ts`, `scripts/verify-tiger-sync.ts`). Details below.
 4. Verification against real replies, as Phase 2 step 3 does for Flex: preview Tiger snapshots without applying them. Start with the open items below.
 
 #### Phase 3 step 1: what was built and decided
@@ -472,11 +472,40 @@ Built 2026-12-14. The owner connects, checks and disconnects Tiger in Settings. 
 - The whole flow against Tiger: the device and token replies, whether Tiger rotates refresh tokens, whether a reply states the refresh lifetime, and what the `accounts` claim holds when the owner selects one account.
 - The 15-day lifetime. The Phase 0 check planned for 2026-12-17 cannot run, because that token expired. The first real connection answers it.
 - Whether Tiger's client registration expires.
-- **Device-code phishing, before step 3 imports holdings.** A signed-in FolioBuddy user can start a login and send the code and Tiger's link to another Tiger customer. If that person approves, the FolioBuddy user's account holds read access to their Tiger account (RFC 8628 section 5.4). Today a check drops the snapshot, so the exposure is the account's last 4 characters. Once holdings are imported it is a real exposure. Decide before step 3: restrict who may connect Tiger (for example `ADMIN_USER_IDS`), or move to Tiger's authorization-code flow with PKCE, which ties the approval to the browser that started it.
+- **Device-code phishing: closed for now in step 3.** A signed-in FolioBuddy user could start a login and send the code and Tiger's link to another Tiger customer (RFC 8628 section 5.4). Step 3 limits starting a login, choosing an account and syncing to `ADMIN_USER_IDS`. To open Tiger to other users, first move to Tiger's authorization-code flow with PKCE, which ties the approval to the browser that started it.
 - Whether revoking the replaced refresh token on reconnect also ends the new one. RFC 7009 says it should not. If it does, the check after the first reconnect fails with `token-expired`.
 - A refresh that times out after Tiger already rotated the token loses the new token. The next check answers `token-expired`, and the owner reconnects.
 - Not done: the approval link's host is not pinned (HTTPS only, from Tiger's pinned endpoint), the discovery document is not cached, and the cap of 20 waiting logins is shared by all users.
 - A 5xx from a Tiger route shows the generic connection hint in Settings, as every other route does. The fixed Tiger text reaches the owner only for 4xx answers.
+
+#### Phase 3 step 3: what was built and decided
+
+**Owner decisions (2026-12-15).**
+
+- Tiger rows reuse the `Position` columns `ibkrContractId`, `ibkrSyncedAt` and `ibkrCash`. A rename to broker-neutral names is a later task.
+- The trigger is a "Sync Tiger" button with a review before each save. There is no scheduled Tiger sync.
+- Connecting Tiger is limited to `ADMIN_USER_IDS`.
+
+**Built.**
+
+- Migration `20261215100000_sync_run_location`: `IbkrSyncRun.storageLocation` (default `'IBKR'`, which backfills every existing run), and the unique index on `Position` becomes `(userId, storageLocation, ibkrContractId)`. The migration is safe to deploy before the new code: the old release inserts runs without the column and gets `'IBKR'`, and it only writes IBKR rows.
+- `ibkrSyncService.ts` takes `storageLocation` (default `'IBKR'`) and, for a broker read, a parsed `BrokerSnapshot`. Row selection, the cash row, the earlier-run check, restore and the run list all use the run's location. The IBKR golden digests in `ibkrReconcile.test.ts` did not change.
+- `services/brokers/tigerSync.ts`: read, hold, apply, verify, list runs, restore. The read goes through `tigerJobQueue`, so one user has one Tiger call at a time.
+- Routes in `routes/brokers.ts`, behind Clerk `ensureUser` only: `GET /tiger/sync`, `POST /tiger/sync/preview`, `POST /tiger/sync/apply`, `DELETE /tiger/sync`, `GET /tiger/sync/runs`, `POST /tiger/sync/restore`, `POST /tiger/cash-position`. Every body is a strict Zod object.
+- Frontend: `TigerSyncButton.tsx` on the owned Tiger broker group (shown only when Tiger is connected and the user may sync), the shared `SyncChangeList.tsx` for the IBKR and Tiger reviews, and `TigerSyncHistory.tsx` for undo.
+
+**Decided, and why.**
+
+- **The previewed snapshot stays in server memory.** A preview holds the parsed snapshot for 10 minutes (at most 20 previews). Apply takes only the 64-character `previewState` the owner reviewed and writes exactly the held snapshot. A second read at apply time could never match, because the state hash includes the read times. The browser receives the review rows and cash balances, the same data the IBKR review shows, and never the raw snapshot. A server restart drops the preview, and the owner syncs again.
+- **A sync is refused if the connection changed.** The write transaction locks the credential row (`tigerConnectionHeld` in `credentialStore.ts`) and compares its connect time and account with the ones the snapshot was read under. A reconnect keeps the row and its connect time, so starting a login also drops the held preview, and preview and apply answer 409 while a login is in progress. Disconnect drops the preview before and after it deletes the credential.
+- **The admin limit covers syncing too.** Login start, account choice, the cash row, preview and apply answer 403 for a user outside `ADMIN_USER_IDS`. Status carries `canConnect`, and Settings shows a sentence in place of the button. Status, check, cancel login, disconnect, run list and restore stay open to the signed-in user, so a user who loses admin rights can still remove a connection or undo a sync.
+- **IBKR runs do not name their location.** An IBKR run is created without `storageLocation` and takes the column default. That keeps the IBKR golden digests byte-identical. Tiger runs set it.
+- **Rows with no storage location sit outside the new unique index.** Postgres treats NULLs as distinct in a unique index. A sync links only rows at a named location, and a linked row cannot change its location, so a NULL-location row never holds a contract id.
+- **A Tiger run stores the normalized snapshot as its source**, as an IBKR run stores its capture. Nothing more of the broker reply is kept.
+- **The first sync changes average cost.** It links each Tiger stock row to its contract id and sets the average cost to the average Tiger reports. Each change writes a `PositionCostChange`, and the run's checkpoint can restore the earlier values.
+- **Manual edits follow the IBKR rules.** A linked Tiger holding keeps its instrument, broker and ownership, and the Tiger cash row is changed by a sync only. Unlike IBKR, its currency balances cannot be edited by hand.
+
+**Not verified.** No sync has run against a real Tiger account. The connector's reply shapes are still the documented ones (step 4), and a shape that differs stops the read with a fixed message and saves nothing.
 
 ### Phase 4: demote the Codex path to a manual backup
 
