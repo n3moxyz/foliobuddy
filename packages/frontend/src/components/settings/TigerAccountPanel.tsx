@@ -48,7 +48,7 @@ export function TigerAccountPanel({
           Tiger approved more than one account. Choose the account FolioBuddy should read.
         </legend>
         {login.accounts.map((account, index) => (
-          <label key={index} className="flex min-h-9 items-center gap-2 text-sm">
+          <label key={index} className="flex min-h-11 items-center gap-2 text-sm sm:min-h-9">
             <input
               ref={index === 0 ? firstRef : undefined}
               type="radio"
