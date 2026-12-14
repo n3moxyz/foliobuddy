@@ -256,6 +256,52 @@ it('keeps IBKR sync outside the collapse toggle and excludes other brokers and c
   expect(screen.queryByRole('button', { name: 'Sync IBKR' })).not.toBeInTheDocument();
 });
 
+it('shows Sync Tiger on the owned Tiger group only, and only when Tiger is connected', () => {
+  const holding = {
+    id: 'tiger-stock',
+    assetId: 'stock',
+    quantity: 10,
+    avgCostUsd: 50,
+    marketValueUsd: 600,
+    storageType: 'BROKERAGE',
+    storageLocation: 'Tiger',
+    custodyOf: null,
+    asset: {
+      id: 'stock',
+      symbol: 'EXAMPLE',
+      name: 'Example',
+      category: 'EQUITY',
+      currentPriceUsd: 60,
+    },
+  } as Position;
+  const status = {
+    available: true,
+    connected: true,
+    testing: false,
+    login: null,
+    canConnect: true,
+  };
+  const show = (positions: Position[], tiger: object = status) => {
+    const client = new QueryClient();
+    client.setQueryData(['brokers', 'tiger'], tiger);
+    const view = render(<PositionTable positions={positions} groupBy="broker" />, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    const found = screen.queryByRole('button', { name: 'Sync Tiger' });
+    const group = screen.getByRole('button', { name: /^\w+ \(/ });
+    const inside = !!found && group.contains(found);
+    view.unmount();
+    return { found: !!found, inside };
+  };
+  expect(show([holding])).toEqual({ found: true, inside: false });
+  expect(show([holding], { ...status, connected: false }).found).toBe(false);
+  expect(show([holding], { ...status, canConnect: false }).found).toBe(false);
+  expect(show([{ ...holding, storageLocation: 'IBKR' }]).found).toBe(false);
+  expect(show([{ ...holding, custodyOf: 'Someone' }]).found).toBe(false);
+});
+
 it('updates open details after an unchanged native NAV is revalued with new FX', () => {
   const position = {
     id: 'amova-fsm',

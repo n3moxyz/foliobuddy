@@ -4,7 +4,7 @@ import { toast } from '@/lib/toast';
 import { api } from '@/lib/api';
 import { captureAuthSession, isAuthSessionCurrent } from '@/lib/authSession';
 import { failureDescription } from '@/lib/mutationFeedback';
-import { TIGER_POLL_MS, tigerLoginFailure } from '@/lib/tiger';
+import { TIGER_POLL_MS, TIGER_QUERY_KEY, tigerLoginFailure } from '@/lib/tiger';
 import type { TigerStatus } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { DeferredStatus } from '@/components/ui/deferred-status';
@@ -13,7 +13,8 @@ import type { Feedback } from './IbkrFlexForm';
 import { TigerAccountPanel } from './TigerAccountPanel';
 import { ConnectedTiger, TigerLoginPanel } from './TigerPanels';
 
-export const TIGER_QUERY_KEY = ['brokers', 'tiger'] as const;
+const TIGER_OWNER_ONLY =
+  'Connecting Tiger is limited to the FolioBuddy owner for now. Your account cannot connect Tiger yet.';
 
 const NOT_REVOKED =
   'FolioBuddy deleted the saved connection, but Tiger did not confirm that it cancelled the access. In Tiger, open Authorized Applications and remove FolioBuddy.';
@@ -21,7 +22,8 @@ const NOT_REVOKED =
 /**
  * Settings → Tiger Connection. The owner approves read-only access on Tiger's site (a device
  * login), and the server keeps the encrypted refresh token. No token passes through the
- * browser. Nothing here changes the portfolio yet.
+ * browser. Nothing here changes the portfolio: Sync Tiger in Portfolio does, after a review.
+ * The server limits connecting to the owner for now (`canConnect`).
  */
 export function TigerSettings() {
   const client = useQueryClient();
@@ -132,8 +134,9 @@ export function TigerSettings() {
         </h2>
         <p className="text-sm text-muted-foreground">
           Give FolioBuddy read-only access to your Tiger Brokers account. You approve it on
-          Tiger&rsquo;s site, and FolioBuddy never sees your Tiger password. For now FolioBuddy only
-          checks the connection. It does not change your portfolio.
+          Tiger&rsquo;s site, and FolioBuddy never sees your Tiger password. Connecting changes
+          nothing in your portfolio. To update your Tiger holdings, use Sync Tiger on the Tiger
+          group in Portfolio.
         </p>
       </div>
       {status.isPending ? (
@@ -169,9 +172,12 @@ export function TigerSettings() {
           starting={start.isPending}
           disconnecting={disconnect.isPending}
           onCheck={() => void runCheck()}
+          canReconnect={data.canConnect !== false}
           onReconnect={() => void startLogin()}
           onDisconnect={removeConnection}
         />
+      ) : data.canConnect === false ? (
+        <p className="text-sm text-muted-foreground">{TIGER_OWNER_ONLY}</p>
       ) : (
         <Button size="sm" disabled={start.isPending} onClick={() => void startLogin()}>
           {start.isPending ? 'Starting…' : 'Connect Tiger'}

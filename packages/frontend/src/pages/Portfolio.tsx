@@ -1,3 +1,4 @@
+import { isTigerCashPosition } from '@/components/portfolio/tigerSync';
 import { QueryErrorNotice } from '@/components/ui/QueryErrorNotice';
 import { useState, useMemo } from 'react';
 import {
@@ -344,6 +345,8 @@ export default function Portfolio() {
     : undefined;
 
   const ibkrSyncAnchor = ownedPositions.find(isIbkrCashPosition);
+  // The Tiger cash record lives in the Cash section. The Tiger sync review compares against it.
+  const tigerSyncAnchor = ownedPositions.find(isTigerCashPosition);
 
   const sections = useMemo(() => {
     return SECTION_CONFIG.map((config) => {
@@ -865,6 +868,7 @@ export default function Portfolio() {
               <PositionTable
                 positions={section.positions}
                 ibkrSyncAnchor={ibkrSyncAnchor}
+                tigerSyncAnchor={tigerSyncAnchor}
                 currency={currency}
                 fxRate={fxRate}
                 usdFxRates={usdFxRates}
@@ -1067,6 +1071,7 @@ export default function Portfolio() {
               <PositionTable
                 positions={section.positions}
                 ibkrSyncAnchor={ibkrSyncAnchor}
+                tigerSyncAnchor={tigerSyncAnchor}
                 currency={currency}
                 fxRate={fxRate}
                 usdFxRates={usdFxRates}

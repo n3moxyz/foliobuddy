@@ -1,5 +1,6 @@
 import { Router, type ErrorRequestHandler, type Request, type Response } from 'express';
 import { z } from 'zod';
+import { isAdminUser } from '../lib/authorization.js';
 import { logger } from '../lib/logger.js';
 import { isValidDateInput } from '../lib/queryParams.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -29,6 +30,16 @@ import {
   MAX_TIGER_ACCOUNT_CHOICES,
 } from '../services/brokers/tigerConnection.js';
 import { TigerOAuthError } from '../services/brokers/tigerOAuth.js';
+import {
+  applyTigerSync,
+  clearTigerSync,
+  restoreTigerSync,
+  startTigerSyncPreview,
+  tigerCashPosition,
+  tigerSyncReading,
+  tigerSyncRuns,
+  tigerSyncStatus,
+} from '../services/brokers/tigerSync.js';
 
 /**
  * Read-only broker connections. Mounted only after Clerk `ensureUser`, so the agent API key
@@ -64,6 +75,10 @@ const MESSAGES = {
   tigerChoiceGone: 'This Tiger login no longer waits for an account. Start again.',
   tigerChoiceBusy: 'FolioBuddy is already saving your account choice. Wait a moment.',
   tigerChoiceInvalid: 'Choose one of the accounts shown.',
+  tigerAdminOnly: 'Connecting and syncing Tiger is limited to the FolioBuddy owner for now.',
+  tigerSyncBody: 'Send only the preview state of the Tiger sync you reviewed.',
+  tigerSyncEmpty: 'This request takes no fields.',
+  tigerRestoreBody: 'Send the checkpoint to restore and whether to preview or apply.',
   body: 'FolioBuddy could not read this request.',
   failed: 'Broker connections are unavailable right now. Try again later.',
 } as const;
@@ -224,9 +239,29 @@ async function tigerStatus(userId: string) {
     connector: TIGER_OAUTH,
     connected: status !== null,
     ...status,
-    testing: tigerJobQueue.has(userId),
+    // A sync read holds the same queue place as a check. Settings shows only checks.
+    testing: tigerJobQueue.has(userId) && !tigerSyncReading(userId),
     login: tigerLogins.status(userId),
+    // False: this user may not connect or sync Tiger. See requireTigerAdmin.
+    canConnect: isAdminUser(userId),
   };
+}
+
+/**
+ * Connecting Tiger, and reading it for a sync, is limited to `ADMIN_USER_IDS` for now.
+ * A device login can be approved by any Tiger customer who is sent its code and link
+ * (RFC 8628 section 5.4), and a sync would import that person's holdings. Checking,
+ * cancelling, disconnecting and restoring stay open to the signed-in user.
+ */
+function requireTigerAdmin(userId: string) {
+  if (!isAdminUser(userId)) throw new AppError(MESSAGES.tigerAdminOnly, 403);
+}
+
+/** A reconnect in progress may replace the credential. See the login route. */
+function requireNoTigerLogin(userId: string) {
+  const login = tigerLogins.status(userId)?.state;
+  if (login === 'pending' || login === 'choosing' || tigerLogins.isStarting(userId))
+    throw new AppError(MESSAGES.tigerLoginWaiting, 409);
 }
 
 router.get(
@@ -247,9 +282,12 @@ router.post(
   handle(async (req, res) => {
     const { clientId } = requireTiger();
     const userId = req.userId!;
+    requireTigerAdmin(userId);
     // A check may be replacing the refresh token right now. A login saved under it would
     // make that check revoke a token, so the login waits.
     if (tigerJobQueue.has(userId)) throw new AppError(MESSAGES.tigerChecking, 409);
+    // A reconnect ends a sync preview that waits for review: the owner reads Tiger again.
+    clearTigerSync(userId);
     let started: Awaited<ReturnType<typeof tigerLogins.start>>;
     try {
       started = await tigerLogins.start(userId, clientId);
@@ -285,6 +323,7 @@ router.post(
   handle(async (req, res) => {
     requireTiger();
     const userId = req.userId!;
+    requireTigerAdmin(userId);
     const parsed = tigerChoiceSchema.safeParse(req.body);
     if (!parsed.success) throw new AppError(MESSAGES.tigerChoiceInvalid, 400);
     // See the login route: a login saved under a running check would make it revoke a token.
@@ -314,10 +353,7 @@ router.post(
     const { keyring } = requireTiger();
     const userId = req.userId!;
     if (!(await tigerCredentialStatus(userId))) throw new AppError(MESSAGES.tigerNotSaved, 404);
-    // A reconnect in progress may replace the credential under this check. See the login route.
-    const login = tigerLogins.status(userId)?.state;
-    if (login === 'pending' || login === 'choosing')
-      throw new AppError(MESSAGES.tigerLoginWaiting, 409);
+    requireNoTigerLogin(userId);
     // An answer for a check already queued costs Tiger nothing, so it needs no cooldown.
     if (!tigerJobQueue.has(userId) && !allowTigerCheck(userId))
       throw new AppError(MESSAGES.tigerCheckCooldown, 429);
@@ -335,8 +371,111 @@ router.delete(
   '/tiger',
   handle(async (req, res) => {
     const { keyring } = requireTiger();
+    clearTigerSync(req.userId!);
     const { revoked } = await disconnectTiger(req.userId!, keyring);
+    // Again: a sync read that finished during the disconnect must not stay for an apply.
+    clearTigerSync(req.userId!);
     res.json({ revoked });
+  })
+);
+
+// ---- Sync Tiger: preview, review, apply, restore ------------------------------------------
+
+const emptyBodySchema = z.object({}).strict();
+const tigerApplySchema = z.object({ previewState: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+const tigerRestoreSchema = z
+  .object({ action: z.enum(['preview', 'apply']), runId: z.string().min(1).max(100) })
+  .strict();
+
+function parseBody<T>(schema: z.ZodType<T>, body: unknown, message: string): T {
+  const parsed = schema.safeParse(body ?? {});
+  if (!parsed.success) throw new AppError(message, 400);
+  return parsed.data;
+}
+
+/** The sync a user has waiting: nothing, a Tiger read, a preview to review, or a failure. */
+router.get(
+  '/tiger/sync',
+  handle(async (req, res) => {
+    requireTiger();
+    res.json(tigerSyncStatus(req.userId!));
+  })
+);
+
+/**
+ * Finds or creates the one USD cash record stored at Tiger, at zero. A Tiger sync writes
+ * the account's cash and debt to it. Mirrors `POST /ibkr/cash-position`.
+ */
+router.post(
+  '/tiger/cash-position',
+  handle(async (req, res) => {
+    requireTiger();
+    requireTigerAdmin(req.userId!);
+    parseBody(emptyBodySchema, req.body, MESSAGES.tigerSyncEmpty);
+    res.json(await tigerCashPosition(req.userId!));
+  })
+);
+
+/** Queues one Tiger read and its preview. Changes nothing. Answers 202 with the status. */
+router.post(
+  '/tiger/sync/preview',
+  handle(async (req, res) => {
+    const { keyring } = requireTiger();
+    const userId = req.userId!;
+    requireTigerAdmin(userId);
+    parseBody(emptyBodySchema, req.body, MESSAGES.tigerSyncEmpty);
+    if (!(await tigerCredentialStatus(userId))) throw new AppError(MESSAGES.tigerNotSaved, 404);
+    requireNoTigerLogin(userId);
+    if (!tigerSyncReading(userId)) {
+      if (tigerJobQueue.has(userId)) throw new AppError(MESSAGES.tigerChecking, 409);
+      // A sync read makes as many Tiger calls as a check, so both share one cooldown.
+      if (!allowTigerCheck(userId)) throw new AppError(MESSAGES.tigerCheckCooldown, 429);
+      const outcome = startTigerSyncPreview(userId, keyring);
+      if (outcome === 'full') throw new AppError(MESSAGES.tigerBusy, 503);
+      if (outcome === 'busy') throw new AppError(MESSAGES.tigerChecking, 409);
+    }
+    res.status(202).json(tigerSyncStatus(userId));
+  })
+);
+
+/** Saves the preview the owner reviewed. Makes no Tiger call. */
+router.post(
+  '/tiger/sync/apply',
+  handle(async (req, res) => {
+    requireTiger();
+    const userId = req.userId!;
+    requireTigerAdmin(userId);
+    const { previewState } = parseBody(tigerApplySchema, req.body, MESSAGES.tigerSyncBody);
+    requireNoTigerLogin(userId);
+    res.json(await applyTigerSync(userId, previewState));
+  })
+);
+
+/** Drops a waiting read or a preview that was not applied. */
+router.delete(
+  '/tiger/sync',
+  handle(async (req, res) => {
+    requireTiger();
+    clearTigerSync(req.userId!);
+    res.status(204).end();
+  })
+);
+
+router.get(
+  '/tiger/sync/runs',
+  handle(async (req, res) => {
+    requireTiger();
+    res.json({ runs: await tigerSyncRuns(req.userId!) });
+  })
+);
+
+/** Restores a Tiger checkpoint held on the server: preview first, then apply. */
+router.post(
+  '/tiger/sync/restore',
+  handle(async (req, res) => {
+    requireTiger();
+    const { action, runId } = parseBody(tigerRestoreSchema, req.body, MESSAGES.tigerRestoreBody);
+    res.json(await restoreTigerSync(req.userId!, runId, action === 'apply'));
   })
 );
 

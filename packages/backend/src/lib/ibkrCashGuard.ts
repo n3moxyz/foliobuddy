@@ -1,9 +1,12 @@
 import { AppError } from '../middleware/errorHandler.js';
 
-/** The aggregate balance cannot be changed as if it were a single USD pile. */
+/** The aggregate balance cannot be changed as if it were a single USD pile. Covers IBKR and Tiger cash. */
 export function requireUnmanagedCash(position: { ibkrCash?: unknown }) {
   if (position.ibkrCash)
-    throw new AppError('Edit IBKR currency balances or sync the broker account instead', 409);
+    throw new AppError(
+      'Sync this broker account instead. For IBKR you can also edit its currency balances',
+      409
+    );
 }
 
 export function isActiveIbkrPosition(position: {

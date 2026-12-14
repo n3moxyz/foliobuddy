@@ -249,6 +249,23 @@ describe('Tiger connection settings', () => {
     expect(await screen.findByText(/Reconnect within 2 days/)).toHaveClass('text-warning');
   });
 
+  it('tells a user who may not connect Tiger, and offers no connect button', async () => {
+    vi.mocked(api.getTigerStatus).mockResolvedValue({ ...NOT_CONNECTED, canConnect: false });
+    mount();
+    expect(
+      await screen.findByText(/Connecting Tiger is limited to the FolioBuddy owner for now/)
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Connect Tiger' })).not.toBeInTheDocument();
+  });
+
+  it('lets a user who may not connect still check and disconnect a saved connection', async () => {
+    vi.mocked(api.getTigerStatus).mockResolvedValue(connected({ canConnect: false }));
+    mount();
+    expect(await screen.findByText(/limited to the FolioBuddy owner for now/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Disconnect/ })).toBeInTheDocument();
+  });
+
   it('reconnects from the connected view', async () => {
     let server: TigerStatus = connected();
     vi.mocked(api.getTigerStatus).mockImplementation(async () => server);

@@ -51,13 +51,23 @@ async function candidateRuns(userId: string, at: number) {
   const select = { id: true, source: true } as const;
   const [before, after] = await Promise.all([
     prisma.ibkrSyncRun.findMany({
-      where: { userId, kind: 'sync', createdAt: { gte: new Date(at - reach), lte: new Date(at) } },
+      where: {
+        userId,
+        kind: 'sync',
+        storageLocation: 'IBKR',
+        createdAt: { gte: new Date(at - reach), lte: new Date(at) },
+      },
       orderBy: { createdAt: 'desc' },
       take: CANDIDATE_RUNS,
       select,
     }),
     prisma.ibkrSyncRun.findMany({
-      where: { userId, kind: 'sync', createdAt: { gt: new Date(at), lte: new Date(at + reach) } },
+      where: {
+        userId,
+        kind: 'sync',
+        storageLocation: 'IBKR',
+        createdAt: { gt: new Date(at), lte: new Date(at + reach) },
+      },
       orderBy: { createdAt: 'asc' },
       take: CANDIDATE_RUNS,
       select,
@@ -222,7 +232,7 @@ export async function queueDailyFlexComparisons(
   for (const userId of await ibkrFlexUserIds()) {
     const since = now - REPORT_DELAY_MS - MAX_SYNC_DISTANCE_MS;
     const recent = await prisma.ibkrSyncRun.findFirst({
-      where: { userId, kind: 'sync', createdAt: { gte: new Date(since) } },
+      where: { userId, kind: 'sync', storageLocation: 'IBKR', createdAt: { gte: new Date(since) } },
       select: { id: true },
     });
     if (!recent) continue;

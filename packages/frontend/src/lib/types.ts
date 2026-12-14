@@ -169,6 +169,55 @@ export interface TigerStatus {
   lastResult?: string | null;
   lastResultAt?: string | null;
   login?: TigerLogin | null;
+  /** False when this user may not connect or sync Tiger: the server limits both to the owner. */
+  canConnect?: boolean;
+}
+
+/** One row of a broker sync review: what a sync or a restore changes on one record. */
+export interface BrokerSyncReviewRow {
+  id: string;
+  symbol: string;
+  /** True for the account's cash record. Its quantity is net cash in USD. */
+  cash: boolean;
+  previousQuantity: number;
+  quantity: number;
+  previousAvgCostNative: number | null;
+  avgCostNative: number | null;
+  costCurrency: string | null;
+}
+
+/**
+ * The Tiger sync that waits on the server. `ready` is a preview to review: saving it sends
+ * back `previewState`. The broker data itself stays on the server.
+ */
+export type TigerSyncStatus =
+  | { state: 'idle' | 'reading' }
+  | { state: 'failed'; result?: string; message?: string }
+  | {
+      state: 'ready';
+      previewState: string;
+      asOf: string;
+      expiresAt: string;
+      unchanged: boolean;
+      review: BrokerSyncReviewRow[];
+      cash: import('@foliobuddy/shared').IbkrCashSnapshot;
+    };
+
+export interface TigerSyncResult {
+  applied: true;
+  /** False when the saved records no longer matched the checkpoint at a second read. */
+  verified: boolean;
+  runId: string;
+  unchanged: boolean;
+  review: BrokerSyncReviewRow[];
+  cash: import('@foliobuddy/shared').IbkrCashSnapshot;
+}
+
+export interface BrokerSyncRun {
+  id: string;
+  kind: string;
+  createdAt: string;
+  restoredAt: string | null;
 }
 
 export interface IbkrSyncDevice {

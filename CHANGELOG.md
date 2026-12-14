@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.76.0
+
+- Sync your Tiger holdings from the Tiger group in Portfolio. "Sync Tiger" reads your shares, average costs and cash through the read-only connection, and shows each change for review. Nothing is saved until you confirm. FolioBuddy then checks the saved records and reports "Saved and verified".
+- The first Tiger sync links each Tiger holding to Tiger's own record, changes its average cost to the average Tiger reports, and adds a "Tiger Cash & Debt" record. Sync History can undo a sync.
+- Connecting and syncing Tiger is limited to the FolioBuddy owner for now.
+
 ## v1.75.3
 
 - Fix the Tiger connection check. It failed for every account, because Tiger refuses one asset type that FolioBuddy asked about (futures options).

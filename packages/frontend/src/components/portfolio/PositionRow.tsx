@@ -1,3 +1,4 @@
+import { brokerCashName } from './tigerSync';
 import React from 'react';
 import { Button } from '@/components/ui/button';
 import { TableCell, TableRow } from '@/components/ui/table';
@@ -87,7 +88,7 @@ export const PositionRow = React.memo(function PositionRow({
   const isUnitTrust = position.asset.category === 'UNIT_TRUST';
   const shouldShowNavAge = !isUnitTrust && isManual && !isStable;
   const ageInfo = shouldShowNavAge ? getPriceAgeInfo(position.asset.priceUpdatedAt) : null;
-  const assetNameOverride = position.ibkrCash ? 'IBKR Cash & Debt' : isStable ? 'Cash' : undefined;
+  const assetNameOverride = brokerCashName(position) ?? (isStable ? 'Cash' : undefined);
   const priceUpdatedTitle = position.asset.priceUpdatedAt
     ? `NAV updated ${formatDateTime(position.asset.priceUpdatedAt)}`
     : 'NAV never set';

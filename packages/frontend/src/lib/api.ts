@@ -30,6 +30,10 @@ import type {
   IbkrDeviceEnrollment,
   IbkrFlexStatus,
   TigerStatus,
+  TigerSyncStatus,
+  TigerSyncResult,
+  BrokerSyncRun,
+  BrokerSyncReviewRow,
   FlexComparison,
   PaginatedResponse,
   ParsedStatementResponse,
@@ -232,6 +236,24 @@ export const api = {
   cancelTigerLogin: () => request<void>('/brokers/tiger/login', { method: 'DELETE' }),
   testTiger: () => request<TigerStatus>('/brokers/tiger/test', { method: 'POST' }),
   disconnectTiger: () => request<{ revoked: boolean }>('/brokers/tiger', { method: 'DELETE' }),
+  // Sync Tiger. The server reads Tiger and keeps the data: the browser sees the review only.
+  getTigerSync: () => request<TigerSyncStatus>('/brokers/tiger/sync'),
+  createTigerCashPosition: () =>
+    request<{ id: string }>('/brokers/tiger/cash-position', { method: 'POST', body: '{}' }),
+  previewTigerSync: () =>
+    request<TigerSyncStatus>('/brokers/tiger/sync/preview', { method: 'POST', body: '{}' }),
+  applyTigerSync: (previewState: string) =>
+    request<TigerSyncResult>('/brokers/tiger/sync/apply', {
+      method: 'POST',
+      body: JSON.stringify({ previewState }),
+    }),
+  cancelTigerSync: () => request<void>('/brokers/tiger/sync', { method: 'DELETE' }),
+  getTigerSyncRuns: () => request<{ runs: BrokerSyncRun[] }>('/brokers/tiger/sync/runs'),
+  restoreTigerSync: (runId: string, action: 'preview' | 'apply') =>
+    request<{ applied: boolean; runId: string; review: BrokerSyncReviewRow[] }>(
+      '/brokers/tiger/sync/restore',
+      { method: 'POST', body: JSON.stringify({ runId, action }) }
+    ),
   restoreIbkr: (runId: string, action: 'preview' | 'apply') =>
     request<{
       applied: boolean;
