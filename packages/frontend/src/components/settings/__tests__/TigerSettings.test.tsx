@@ -17,6 +17,7 @@ vi.mock('@/lib/api', () => ({
   api: {
     getTigerStatus: vi.fn(),
     startTigerLogin: vi.fn(),
+    chooseTigerAccount: vi.fn(),
     cancelTigerLogin: vi.fn(),
     testTiger: vi.fn(),
     disconnectTiger: vi.fn(),
@@ -136,11 +137,69 @@ describe('Tiger connection settings', () => {
   it('explains a login that did not connect, and lets the owner start again', async () => {
     vi.mocked(api.getTigerStatus).mockResolvedValue({
       ...NOT_CONNECTED,
-      login: { state: 'failed', reason: 'multiple-accounts' },
+      login: { state: 'failed', reason: 'no-account' },
     });
     mount();
-    expect(await screen.findByRole('alert')).toHaveTextContent(/select only the account/);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/no live Tiger account/);
     expect(screen.getByRole('button', { name: 'Connect Tiger' })).toBeEnabled();
+  });
+
+  describe('a login that covers several accounts', () => {
+    const CHOOSING: TigerStatus = {
+      ...NOT_CONNECTED,
+      login: {
+        state: 'choosing',
+        choiceId: 'choice-1',
+        accounts: [{ last4: '0002' }, { last4: '0001' }],
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      },
+    };
+
+    it('asks for an account before it connects', async () => {
+      vi.mocked(api.getTigerStatus).mockResolvedValue(CHOOSING);
+      mount();
+      fireEvent.click(await screen.findByRole('button', { name: 'Connect Account' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Choose an account first.');
+      expect(screen.getByRole('radio', { name: /ending 0002/ })).toHaveFocus();
+      expect(api.chooseTigerAccount).not.toHaveBeenCalled();
+    });
+
+    it('connects the chosen account by its position', async () => {
+      let server: TigerStatus = CHOOSING;
+      vi.mocked(api.getTigerStatus).mockImplementation(async () => server);
+      vi.mocked(api.chooseTigerAccount).mockImplementation(async () => {
+        server = connected();
+        return server;
+      });
+      mount();
+      fireEvent.click(await screen.findByRole('radio', { name: /ending 0001/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Connect Account' }));
+      expect(await screen.findByText(/FolioBuddy read your Tiger account/)).toBeInTheDocument();
+      expect(api.chooseTigerAccount).toHaveBeenCalledWith('choice-1', 1);
+    });
+
+    it('marks the linked account on a reconnect, and shows a refused choice', async () => {
+      vi.mocked(api.getTigerStatus).mockResolvedValue(connected({ login: CHOOSING.login }));
+      vi.mocked(api.chooseTigerAccount).mockRejectedValue(
+        new ApiError('This Tiger login no longer waits for an account. Start again.', 409)
+      );
+      mount();
+      expect(await screen.findByRole('radio', { name: /0001.*linked now/ })).toBeVisible();
+      fireEvent.click(screen.getByRole('radio', { name: /ending 0002/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Connect Account' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(/no longer waits for an account/);
+    });
+
+    it('cancels the choice', async () => {
+      let server: TigerStatus = CHOOSING;
+      vi.mocked(api.getTigerStatus).mockImplementation(async () => server);
+      vi.mocked(api.cancelTigerLogin).mockImplementation(async () => {
+        server = NOT_CONNECTED;
+      });
+      mount();
+      fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+      expect(await screen.findByRole('button', { name: 'Connect Tiger' })).toBeInTheDocument();
+    });
   });
 
   it('shows why a login could not start', async () => {

@@ -96,13 +96,11 @@ export function tigerResult(result: string | null | undefined): Note | null {
 /** Why a login did not connect, keyed by the server's fixed codes. */
 const LOGIN_FAILURES: Record<string, string> = {
   denied: 'The login was not approved on Tiger. Nothing was connected.',
-  'login-expired': 'The code expired before it was approved. Start again.',
-  'multiple-accounts':
-    'The approval included more than one live account. Start again and select only the account FolioBuddy should read.',
+  'login-expired': 'The login ran out of time before it finished. Start again.',
   'no-account':
     'The approval included no live Tiger account. Start again and select the account FolioBuddy should read.',
   'account-changed':
-    'The approval was for a different account than the linked one. To connect another account, disconnect first.',
+    'That is a different account than the linked one. To connect another account, disconnect first.',
   'not-read-only':
     'Tiger granted more than read access, so FolioBuddy cancelled the login. Start again and approve read access only.',
   forbidden: 'Tiger refused access for this login. Check the account in Tiger.',

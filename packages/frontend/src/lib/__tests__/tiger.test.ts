@@ -39,7 +39,7 @@ describe('Tiger connection display', () => {
   });
 
   it('explains why a login did not connect', () => {
-    expect(tigerLoginFailure('multiple-accounts')).toContain('select only the account');
+    expect(tigerLoginFailure('account-changed')).toContain('disconnect first');
     expect(tigerLoginFailure('denied')).toContain('not approved');
     expect(tigerLoginFailure('a-new-code')).toBe('The Tiger login did not finish. Start again.');
   });

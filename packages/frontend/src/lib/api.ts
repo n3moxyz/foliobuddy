@@ -224,6 +224,11 @@ export const api = {
   // Read-only Tiger connection. The user approves it on Tiger's site: no token passes here.
   getTigerStatus: () => request<TigerStatus>('/brokers/tiger'),
   startTigerLogin: () => request<TigerStatus>('/brokers/tiger/login', { method: 'POST' }),
+  chooseTigerAccount: (choiceId: string, index: number) =>
+    request<TigerStatus>('/brokers/tiger/login/account', {
+      method: 'POST',
+      body: JSON.stringify({ choiceId, index }),
+    }),
   cancelTigerLogin: () => request<void>('/brokers/tiger/login', { method: 'DELETE' }),
   testTiger: () => request<TigerStatus>('/brokers/tiger/test', { method: 'POST' }),
   disconnectTiger: () => request<{ revoked: boolean }>('/brokers/tiger', { method: 'DELETE' }),

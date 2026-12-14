@@ -26,6 +26,7 @@ import {
   checkTiger,
   disconnectTiger,
   tigerLogins,
+  MAX_TIGER_ACCOUNT_CHOICES,
 } from '../services/brokers/tigerConnection.js';
 import { TigerOAuthError } from '../services/brokers/tigerOAuth.js';
 
@@ -60,6 +61,9 @@ const MESSAGES = {
   tigerLoginCooldown: 'You started a Tiger login a moment ago. Wait a few seconds.',
   tigerCheckCooldown: 'Tiger was checked a moment ago. Wait half a minute.',
   tigerLoginWaiting: 'A Tiger login is waiting for approval. Finish or cancel it first.',
+  tigerChoiceGone: 'This Tiger login no longer waits for an account. Start again.',
+  tigerChoiceBusy: 'FolioBuddy is already saving your account choice. Wait a moment.',
+  tigerChoiceInvalid: 'Choose one of the accounts shown.',
   body: 'FolioBuddy could not read this request.',
   failed: 'Broker connections are unavailable right now. Try again later.',
 } as const;
@@ -212,7 +216,7 @@ function requireTiger(): { keyring: BrokerKeyring; clientId: string } {
   return { keyring, clientId };
 }
 
-/** Never a token or a device code: the short user code and Tiger's link at most. */
+/** Never a token, a device code or a whole account id: the short user code, Tiger's link and account endings at most. */
 async function tigerStatus(userId: string) {
   const status = await tigerCredentialStatus(userId);
   return {
@@ -261,7 +265,39 @@ router.post(
   })
 );
 
-/** Cancels a login in progress. Tokens that still arrive for it are revoked. */
+const tigerChoiceSchema = z
+  .object({
+    choiceId: z.string().uuid(),
+    index: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_TIGER_ACCOUNT_CHOICES - 1),
+  })
+  .strict();
+
+/**
+ * Chooses the account for a login that covers several live accounts. The body names the
+ * account by its position in the list the status showed, never by its id.
+ */
+router.post(
+  '/tiger/login/account',
+  handle(async (req, res) => {
+    requireTiger();
+    const userId = req.userId!;
+    const parsed = tigerChoiceSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(MESSAGES.tigerChoiceInvalid, 400);
+    // See the login route: a login saved under a running check would make it revoke a token.
+    if (tigerJobQueue.has(userId)) throw new AppError(MESSAGES.tigerChecking, 409);
+    const outcome = await tigerLogins.choose(userId, parsed.data.choiceId, parsed.data.index);
+    if (outcome === 'gone') throw new AppError(MESSAGES.tigerChoiceGone, 409);
+    if (outcome === 'busy') throw new AppError(MESSAGES.tigerChoiceBusy, 409);
+    if (outcome === 'invalid') throw new AppError(MESSAGES.tigerChoiceInvalid, 400);
+    res.json(await tigerStatus(userId));
+  })
+);
+
+/** Cancels a login in progress. Tokens that arrived or still arrive for it are revoked. */
 router.delete(
   '/tiger/login',
   handle(async (req, res) => {
@@ -279,7 +315,8 @@ router.post(
     const userId = req.userId!;
     if (!(await tigerCredentialStatus(userId))) throw new AppError(MESSAGES.tigerNotSaved, 404);
     // A reconnect in progress may replace the credential under this check. See the login route.
-    if (tigerLogins.status(userId)?.state === 'pending')
+    const login = tigerLogins.status(userId)?.state;
+    if (login === 'pending' || login === 'choosing')
       throw new AppError(MESSAGES.tigerLoginWaiting, 409);
     // An answer for a check already queued costs Tiger nothing, so it needs no cooldown.
     if (!tigerJobQueue.has(userId) && !allowTigerCheck(userId))

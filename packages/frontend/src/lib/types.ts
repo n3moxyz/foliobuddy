@@ -141,9 +141,14 @@ export interface IbkrFlexStatus {
   lastResultAt?: string | null;
 }
 
-/** A Tiger device login the server is running. The short code and Tiger's link only. */
+/**
+ * A Tiger device login the server is running. The short code, Tiger's link and the last 4
+ * characters of each account only.
+ */
 export type TigerLogin =
   | { state: 'pending'; userCode: string; verificationUri: string; expiresAt: string }
+  /** Tiger granted several accounts. The user chooses one by its position in `accounts`. */
+  | { state: 'choosing'; choiceId: string; accounts: { last4: string }[]; expiresAt: string }
   /** `reason` is a fixed code naming why the last login did not connect. */
   | { state: 'failed'; reason: string };
 
