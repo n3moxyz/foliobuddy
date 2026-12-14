@@ -299,6 +299,31 @@ export interface TigerStatus {
   lastResultAt: string | null;
 }
 
+/**
+ * True while the Tiger connection a snapshot was read from is still in place: the same row
+ * (`connectedAt`) for the same account. Call it inside the transaction that writes the
+ * snapshot. The row lock makes a disconnect wait until that transaction ends, so a
+ * disconnect cannot land between this check and the write. A connection already deleted,
+ * or deleted and made again, answers false. A reconnect keeps the row: the caller drops
+ * its held snapshot when a login starts.
+ */
+export async function tigerConnectionHeld(
+  tx: Pick<Transaction, '$queryRaw'>,
+  userId: string,
+  connectedAt: Date,
+  accountRef: string
+): Promise<boolean> {
+  const rows = await tx.$queryRaw<{ createdAt: Date; accountIdLast4: string | null }[]>`
+    SELECT "createdAt", "accountIdLast4" FROM "BrokerCredential"
+    WHERE "userId" = ${userId} AND "connector" = ${TIGER_OAUTH}
+    FOR KEY SHARE`;
+  return (
+    rows.length === 1 &&
+    rows[0].createdAt.getTime() === connectedAt.getTime() &&
+    rows[0].accountIdLast4 === accountRef
+  );
+}
+
 function tigerStatusOf(row: StatusRow): TigerStatus {
   return {
     connector: TIGER_OAUTH,

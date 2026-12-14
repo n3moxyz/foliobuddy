@@ -53,7 +53,7 @@ export type IbkrCapture = z.infer<typeof ibkrCaptureSchema>;
 export type IbkrHolding = IbkrCapture['first']['positions'][number];
 export interface IbkrCashSnapshot {
   capturedAt: string;
-  source: 'ibkr' | 'manual';
+  source: 'ibkr' | 'tiger' | 'manual';
   baseCurrency: string;
   baseCash: number;
   baseToUsd: number;
@@ -269,16 +269,23 @@ export function validateIbkrCapture(raw: unknown, now = Date.now()) {
   return { capture, cash };
 }
 
-export function isIbkrCash(position: {
+type CashCandidate = {
   asset: { category: string };
   storageType: string;
   storageLocation?: string | null;
   custodyOf?: string | null;
-}) {
+};
+
+/** An owned cash row stored at the broker account `location` ('IBKR' or 'Tiger'). */
+export function isBrokerCash(position: CashCandidate, location: string) {
   return (
     position.asset.category === 'CASH' &&
     position.storageType === 'BROKERAGE' &&
-    position.storageLocation === 'IBKR' &&
+    position.storageLocation === location &&
     !position.custodyOf
   );
+}
+
+export function isIbkrCash(position: CashCandidate) {
+  return isBrokerCash(position, 'IBKR');
 }

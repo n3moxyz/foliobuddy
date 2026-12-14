@@ -6,13 +6,17 @@ import { calculatePositionValue } from '../lib/domain.js';
 import { navTransaction } from './unitTrustNavService.js';
 import { projectNativeCosts } from './nativeCostService.js';
 import {
-  isIbkrCash,
+  isBrokerCash,
   requireIbkr,
   validateIbkrCapture,
   type IbkrCashSnapshot,
 } from './ibkrCapture.js';
 import { ibkrCaptureSnapshot } from './brokers/ibkrCodex.js';
-import type { BrokerSnapshot } from './brokers/snapshot.js';
+import {
+  BROKER_STORAGE_LOCATIONS,
+  parseBrokerSnapshot,
+  type BrokerSnapshot,
+} from './brokers/snapshot.js';
 import {
   applicableStatementCost,
   statementCostsFor,
@@ -24,6 +28,20 @@ export type IbkrTransaction = Omit<
   '$connect' | '$disconnect' | '$on' | '$transaction' | '$use' | '$extends'
 >;
 type Tx = IbkrTransaction;
+/**
+ * The broker account a run reconciles. A run reads and writes only the owner's rows stored
+ * at this location. The pipeline, the `ibkr…` columns and `IbkrSyncRun` predate Tiger and
+ * keep their names.
+ */
+export type SyncLocation = (typeof BROKER_STORAGE_LOCATIONS)[number];
+const IBKR: SyncLocation = 'IBKR';
+function syncLocation(value: unknown): SyncLocation {
+  requireIbkr(
+    BROKER_STORAGE_LOCATIONS.includes(value as SyncLocation),
+    'This checkpoint names an unknown broker account'
+  );
+  return value as SyncLocation;
+}
 type Row = Awaited<
   ReturnType<
     typeof prisma.position.findMany<{
@@ -90,26 +108,27 @@ function checkpoint(row: Row) {
     historyHash: hash([...row.history].sort((a, b) => a.id.localeCompare(b.id))),
   };
 }
-async function rowsFor(tx: Tx, userId: string) {
+async function rowsFor(tx: Tx, userId: string, location: SyncLocation) {
   return tx.position.findMany({
-    where: { userId, storageType: 'BROKERAGE', storageLocation: 'IBKR', custodyOf: null },
+    where: { userId, storageType: 'BROKERAGE', storageLocation: location, custodyOf: null },
     include: { asset: true, history: { take: 501 } },
     orderBy: { id: 'asc' },
   });
 }
-function cashRow(rows: Row[], id: string) {
+function cashRow(rows: Row[], id: string, location: SyncLocation) {
+  const isCash = (p: Row) => isBrokerCash(p, location);
   const row = rows.find((p) => p.id === id);
-  requireIbkr(row && isIbkrCash(row), 'Select an owned IBKR fiat cash position');
+  requireIbkr(row && isCash(row), `Select an owned ${location} fiat cash position`);
   requireIbkr(
     row.asset.symbol === 'USD' &&
       row.asset.nativeCurrency === 'USD' &&
       row.asset.priceProvider === 'manual' &&
       row.asset.currentPriceUsd === 1,
-    'IBKR cash needs its existing USD cash record with a unit price of 1'
+    `${location} cash needs its existing USD cash record with a unit price of 1`
   );
   requireIbkr(
-    rows.filter(isIbkrCash).length === 1,
-    'Multiple IBKR cash records need review before consolidation'
+    rows.filter(isCash).length === 1,
+    `Multiple ${location} cash records need review before consolidation`
   );
   return row;
 }
@@ -173,13 +192,18 @@ function sameWrittenState(actual: Checkpoint[], expected: Checkpoint[], patches:
 
 /** The cash anchor's stored snapshot, built from the broker's cash at the data's as-of time. */
 function brokerCashSnapshot(snapshot: BrokerSnapshot): IbkrCashSnapshot {
-  return { capturedAt: snapshot.asOf, source: 'ibkr', ...snapshot.cash };
+  return {
+    capturedAt: snapshot.asOf,
+    source: snapshot.storageLocation === 'Tiger' ? 'tiger' : 'ibkr',
+    ...snapshot.cash,
+  };
 }
 
 /**
- * Patches for a live IBKR snapshot. A holding takes its cost from the saved IBKR statement
- * while it has not traded since the statement (statementCosts.ts), else from the live
- * average. `fromStatement` maps each position that took a statement cost to that statement.
+ * Patches for a live broker snapshot. An IBKR holding takes its cost from the saved IBKR
+ * statement while it has not traded since the statement (statementCosts.ts), else from the
+ * live average. `fromStatement` maps each position that took a statement cost to that
+ * statement. `location` is the snapshot's own storage location: the caller checked it.
  */
 function syncPatches(
   rows: Row[],
@@ -188,12 +212,13 @@ function syncPatches(
   cash: IbkrCashSnapshot,
   statements: Map<number, StatementCost>
 ) {
-  const anchor = cashRow(rows, cashId);
+  const location = snapshot.storageLocation;
+  const anchor = cashRow(rows, cashId, location);
   const fromStatement = new Map<string, StatementCost>();
   const securities = rows.filter((p) => ['EQUITY', 'ETF'].includes(p.asset.category));
   requireIbkr(
     rows.every((p) => p.id === anchor.id || securities.includes(p)),
-    'An unsupported IBKR holding needs review'
+    `An unsupported ${location} holding needs review`
   );
   const syncedAt = new Date(snapshot.asOf).toISOString();
   const matched = new Set<string>();
@@ -210,7 +235,7 @@ function syncPatches(
     );
     requireIbkr(
       matches.length === 1,
-      `${symbol}: add or resolve exactly one IBKR holding before syncing`
+      `${symbol}: add or resolve exactly one ${location} holding before syncing`
     );
     const row = matches[0];
     requireIbkr(
@@ -251,7 +276,7 @@ function syncPatches(
   for (const row of securities.filter((p) => !matched.has(p.id))) {
     requireIbkr(
       row.ibkrContractId && row.ibkrSyncedAt,
-      `${row.asset.symbol}: an unlinked holding is absent from IBKR; review required`
+      `${row.asset.symbol}: an unlinked holding is absent from ${location}; review required`
     );
     if (row.quantity === 0) continue;
     requireIbkr(
@@ -378,7 +403,15 @@ async function manualCash(tx: Tx, raw: unknown): Promise<IbkrCashSnapshot> {
 export type IbkrReconcileOptions = {
   kind: 'sync' | 'cash';
   cashPositionId: string;
-  input: unknown;
+  /** A Codex capture (`sync`) or a manual cash edit (`cash`). Not read with `snapshot`. */
+  input?: unknown;
+  /**
+   * A snapshot a server-side connector fetched, for a `sync`. It is validated again here
+   * and takes the place of `input`, so no Codex capture check runs.
+   */
+  snapshot?: BrokerSnapshot;
+  /** The broker account to reconcile. Default: IBKR. The snapshot must name the same one. */
+  storageLocation?: SyncLocation;
   expectedState?: string;
   /**
    * The caller's Mac check accepts saved IBKR statement costs. Older Mac workers and helpers
@@ -426,20 +459,30 @@ export async function reconcileIbkrInTransaction(
   userId: string,
   options: IbkrReconcileOptions
 ) {
+  const location = options.storageLocation ?? IBKR;
+  // A fetched snapshot is its own source. Only the Codex path sends a capture.
+  const fetched = options.snapshot === undefined ? null : parseBrokerSnapshot(options.snapshot);
+  requireIbkr(!fetched || options.kind === 'sync', 'A broker snapshot can only be used for a sync');
+  requireIbkr(!fetched || !options.statementCosts, 'Statement costs apply to IBKR captures only');
+  // A Codex capture always reads IBKR, and a manual cash edit is an IBKR feature.
+  requireIbkr(fetched || location === IBKR, `${location} needs a broker snapshot to sync`);
   const source =
-    options.kind === 'sync'
+    fetched ??
+    (options.kind === 'sync'
       ? validateIbkrCapture(options.input).capture
-      : manualIbkrCashSchema.parse(options.input);
+      : manualIbkrCashSchema.parse(options.input));
   const captureHash = hash({ kind: options.kind, cashPositionId: options.cashPositionId, source });
   const prior = await tx.ibkrSyncRun.findUnique({
     where: { userId_captureHash: { userId, captureHash } },
   });
-  const rows = await rowsFor(tx, userId);
+  const rows = await rowsFor(tx, userId, location);
   const before = rows.map(checkpoint);
   if (prior) {
     requireIbkr(
-      !prior.restoredAt && hash(before) === hash(prior.after),
-      'This capture was restored or superseded; read IBKR again'
+      !prior.restoredAt &&
+        (prior.storageLocation ?? IBKR) === location &&
+        hash(before) === hash(prior.after),
+      `This capture was restored or superseded; read ${location} again`
     );
     return {
       applied: true,
@@ -450,8 +493,12 @@ export async function reconcileIbkrInTransaction(
       backup: { version: 1, runId: prior.id, before: prior.before, after: prior.after },
     };
   }
-  const snapshot = options.kind === 'sync' ? ibkrCaptureSnapshot(source) : null;
+  const snapshot = fetched ?? (options.kind === 'sync' ? ibkrCaptureSnapshot(source) : null);
   if (snapshot) {
+    requireIbkr(
+      snapshot.storageLocation === location,
+      `This snapshot is not from the ${location} account`
+    );
     const startedAt = Date.parse(snapshot.readStartedAt);
     for (const row of before) {
       const cashTime = (row.ibkrCash as unknown as IbkrCashSnapshot | null)?.capturedAt;
@@ -459,7 +506,7 @@ export async function reconcileIbkrInTransaction(
         requireIbkr(
           timestamp == null ||
             (Number.isFinite(Date.parse(timestamp)) && Date.parse(timestamp) <= startedAt),
-          'A newer IBKR sync or cash edit was saved after this capture started; read IBKR again'
+          `A newer ${location} sync or cash edit was saved after this capture started; read ${location} again`
         );
     }
   }
@@ -472,7 +519,7 @@ export async function reconcileIbkrInTransaction(
   const { patches, fromStatement } = snapshot
     ? syncPatches(rows, options.cashPositionId, snapshot, cash, statements?.costs ?? new Map())
     : {
-        patches: [cashPatch(cashRow(rows, options.cashPositionId), cash)],
+        patches: [cashPatch(cashRow(rows, options.cashPositionId, location), cash)],
         fromStatement: new Map<string, StatementCost>(),
       };
   const after = before.map((p) =>
@@ -492,7 +539,7 @@ export async function reconcileIbkrInTransaction(
     return {
       id: patch.id,
       symbol: old.asset.symbol,
-      cash: isIbkrCash(old),
+      cash: isBrokerCash(old, location),
       previousQuantity: old.quantity,
       quantity: patch.quantity,
       previousAvgCostNative: old.avgCostNative,
@@ -528,7 +575,7 @@ export async function reconcileIbkrInTransaction(
   if (!options.expectedState) return { applied: false, unchanged, state, backup, review, cash };
   requireIbkr(
     options.expectedState === state,
-    'IBKR records or FX changed after preview; preview again'
+    `${location} records or FX changed after preview; preview again`
   );
   for (const patch of patches) {
     const row = rows.find((p) => p.id === patch.id)!;
@@ -547,13 +594,19 @@ export async function reconcileIbkrInTransaction(
       },
     });
   }
-  const readback = (await rowsFor(tx, userId)).map(checkpoint);
-  requireIbkr(sameWrittenState(readback, after, patches), 'IBKR reconciliation readback differs');
+  const readback = (await rowsFor(tx, userId, location)).map(checkpoint);
+  requireIbkr(
+    sameWrittenState(readback, after, patches),
+    `${location} reconciliation readback differs`
+  );
   const run = await tx.ibkrSyncRun.create({
     data: {
       userId,
       captureHash,
       kind: options.kind,
+      // An IBKR run leaves the column to its database default ('IBKR'), so the saved IBKR
+      // data stays exactly what it was before runs had a location.
+      ...(location !== IBKR && { storageLocation: location }),
       source: json(source),
       before: json(before),
       after: json(readback),
@@ -565,7 +618,7 @@ export async function reconcileIbkrInTransaction(
     run.id,
     patches.flatMap((patch) => {
       const old = rows.find((p) => p.id === patch.id)!;
-      if (isIbkrCash(old)) return [];
+      if (isBrokerCash(old, location)) return [];
       return [
         {
           positionId: patch.id,
@@ -590,22 +643,35 @@ export async function reconcileIbkrInTransaction(
 }
 
 /** Restore server-held checkpoints; a downloaded backup never grants mutation authority. */
-export async function restoreIbkr(userId: string, runId: string, apply: boolean) {
-  return navTransaction((tx) => restoreIbkrInTransaction(tx, userId, runId, apply));
+export async function restoreIbkr(
+  userId: string,
+  runId: string,
+  apply: boolean,
+  location: SyncLocation = IBKR
+) {
+  return navTransaction((tx) => restoreIbkrInTransaction(tx, userId, runId, apply, location));
 }
 
+/**
+ * `location` is the broker account the caller may restore. The run must be one of its
+ * runs, so an IBKR route never restores a Tiger checkpoint and the reverse.
+ */
 export async function restoreIbkrInTransaction(
   tx: Tx,
   userId: string,
   runId: string,
-  apply: boolean
+  apply: boolean,
+  location: SyncLocation = IBKR
 ) {
   const run = await tx.ibkrSyncRun.findFirst({ where: { id: runId, userId } });
-  requireIbkr(run && !run.restoredAt, 'IBKR checkpoint is unavailable or already restored');
-  const rows = await rowsFor(tx, userId);
+  requireIbkr(
+    run && !run.restoredAt && syncLocation(run.storageLocation ?? IBKR) === location,
+    `${location} checkpoint is unavailable or already restored`
+  );
+  const rows = await rowsFor(tx, userId, location);
   requireIbkr(
     hash(rows.map(checkpoint)) === hash(run.after),
-    'IBKR records changed after this checkpoint; restoration needs review'
+    `${location} records changed after this checkpoint; restoration needs review`
   );
   const before = run.before as unknown as Checkpoint[];
   if (apply) {
@@ -630,8 +696,8 @@ export async function restoreIbkrInTransaction(
       });
     }
     requireIbkr(
-      hash((await rowsFor(tx, userId)).map(checkpoint)) === hash(before),
-      'IBKR restoration readback differs'
+      hash((await rowsFor(tx, userId, location)).map(checkpoint)) === hash(before),
+      `${location} restoration readback differs`
     );
     await noteCostChanges(
       tx,
@@ -639,7 +705,7 @@ export async function restoreIbkrInTransaction(
       run.id,
       before.flatMap((saved) => {
         const current = rows.find((p) => p.id === saved.id)!;
-        if (isIbkrCash(current)) return [];
+        if (isBrokerCash(current, location)) return [];
         return [
           {
             positionId: saved.id,
@@ -673,9 +739,27 @@ export async function restoreIbkrInTransaction(
   return { applied: apply, runId: run.id, before, after: run.after, review };
 }
 
-export async function ibkrRuns(userId: string) {
+/**
+ * True when the saved rows at the run's location still equal the run's `after` checkpoint.
+ * A second read, outside the transaction that wrote them.
+ */
+export async function ibkrRunMatchesSavedRows(
+  userId: string,
+  runId: string,
+  location: SyncLocation = IBKR
+): Promise<boolean> {
+  return navTransaction(async (tx) => {
+    const run = await tx.ibkrSyncRun.findFirst({
+      where: { id: runId, userId, storageLocation: location },
+    });
+    if (!run || run.restoredAt) return false;
+    return hash((await rowsFor(tx, userId, location)).map(checkpoint)) === hash(run.after);
+  });
+}
+
+export async function ibkrRuns(userId: string, location: SyncLocation = IBKR) {
   return prisma.ibkrSyncRun.findMany({
-    where: { userId },
+    where: { userId, storageLocation: location },
     orderBy: { createdAt: 'desc' },
     take: 10,
     select: { id: true, kind: true, createdAt: true, restoredAt: true },

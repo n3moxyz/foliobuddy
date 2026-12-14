@@ -305,7 +305,7 @@ export interface Asset {
 
 export interface IbkrCashSnapshot {
   capturedAt: string;
-  source: 'ibkr' | 'manual';
+  source: 'ibkr' | 'tiger' | 'manual';
   baseCurrency: string;
   baseCash: number;
   baseToUsd: number;

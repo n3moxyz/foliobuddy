@@ -1081,7 +1081,7 @@ router.put('/:id', async (req, res, next) => {
         !!positionData.custodyOf)
     ) {
       throw new AppError(
-        'A linked IBKR holding must keep its instrument, broker and ownership',
+        'A linked broker holding must keep its instrument, broker and ownership',
         409
       );
     }
@@ -1225,7 +1225,8 @@ router.put('/:id', async (req, res, next) => {
           existing.asset.category === 'UNIT_TRUST' ||
           fiatCashCurrency(valueAsset) ||
           fiatCashCurrency(existing.asset) ||
-          (existing.storageType === 'BROKERAGE' && existing.storageLocation === 'IBKR') ||
+          (existing.storageType === 'BROKERAGE' &&
+            (existing.storageLocation === 'IBKR' || existing.storageLocation === 'Tiger')) ||
           existing.avgCostNative != null ||
           positionData.avgCostNative != null
         ) {
@@ -1402,7 +1403,7 @@ router.delete('/:id', async (req, res, next) => {
     if (current) {
       requireUnmanagedCash(current);
       if (current.ibkrContractId != null)
-        throw new AppError('Sync the closed IBKR holding to retain its history', 409);
+        throw new AppError('Sync the closed broker holding to retain its history', 409);
     }
     const result = await prisma.position.deleteMany({
       where: {
@@ -1436,7 +1437,7 @@ router.delete('/', async (req, res, next) => {
       });
       if (linked?.ibkrCash || linked?.ibkrContractId != null)
         throw new AppError(
-          'IBKR linked records retain broker history; review them before deleting all',
+          'Linked broker records retain broker history; review them before deleting all',
           409
         );
       return tx.position.deleteMany({ where: { userId } });

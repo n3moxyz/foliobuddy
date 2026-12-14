@@ -210,7 +210,8 @@ model Position {
   // column remains the recorded ledger; API reads project native basis at current FX.
   avgCostNative   Float?
   costCurrency    String?
-  // IBKR-only reconciliation metadata; ordinary cash remains a single currency.
+  // Broker reconciliation metadata for IBKR and Tiger rows (the names predate Tiger).
+  // Ordinary cash remains a single currency.
   ibkrContractId  Int?
   ibkrSyncedAt    DateTime?
   ibkrCash        Json?
@@ -232,7 +233,9 @@ model Position {
   @@index([userId])
   @@index([assetId])
   @@index([custodyOf])
-  @@unique([userId, ibkrContractId])
+  // One contract id per user and broker. A NULL location is outside this index: see the
+  // 20261215100000_sync_run_location migration.
+  @@unique([userId, storageLocation, ibkrContractId])
 }
 
 // Private source receipts and reversible financial-state checkpoints.
@@ -243,6 +246,8 @@ model IbkrSyncRun {
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   captureHash String
   kind        String
+  // The broker account the run reconciled: 'IBKR' or 'Tiger'.
+  storageLocation String @default("IBKR")
   source      Json
   before      Json
   after       Json
@@ -251,6 +256,7 @@ model IbkrSyncRun {
 
   @@unique([userId, captureHash])
   @@index([userId, createdAt])
+  @@index([userId, storageLocation, createdAt])
 }
 
 // A revocable, owner-enrolled public key. It grants only complete IBKR syncs for

@@ -118,6 +118,8 @@ beforeEach(() => {
   resetTigerCheckCooldown();
   process.env.BROKER_TOKEN_KEY = randomBytes(32).toString('base64');
   process.env.TIGER_OAUTH_CLIENT_ID = CLIENT;
+  // Connecting Tiger is limited to admins. The admin tests below use another user.
+  process.env.ADMIN_USER_IDS = `${ALICE}, ${BOB}`;
   mocks.startLogin.mockResolvedValue({
     metadata: {},
     deviceCode: DEVICE_CODE,
@@ -149,6 +151,7 @@ afterEach(async () => {
 afterAll(() => {
   delete process.env.BROKER_TOKEN_KEY;
   delete process.env.TIGER_OAUTH_CLIENT_ID;
+  delete process.env.ADMIN_USER_IDS;
 });
 
 describe('status', () => {
@@ -156,6 +159,7 @@ describe('status', () => {
     const response = record(await request(app).get(PATH).expect(200));
     expect(response.body).toEqual({
       available: true,
+      canConnect: true,
       connector: 'tiger-oauth',
       connected: false,
       testing: false,
@@ -194,6 +198,7 @@ describe('login', () => {
     expect(mocks.startLogin).toHaveBeenCalledWith(CLIENT);
     expect(response.body).toEqual({
       available: true,
+      canConnect: true,
       connector: 'tiger-oauth',
       connected: false,
       testing: false,
@@ -218,6 +223,7 @@ describe('login', () => {
     const response = record(await request(app).get(PATH).expect(200));
     expect(response.body).toEqual({
       available: true,
+      canConnect: true,
       connector: 'tiger-oauth',
       connected: true,
       accountIdLast4: '0001',
@@ -486,5 +492,49 @@ describe('disconnect', () => {
     record(await request(app).post(`${PATH}/login`).expect(202));
     expect(record(await request(app).delete(PATH).expect(200)).body).toEqual({ revoked: false });
     expect(record(await request(app).get(PATH).expect(200)).body.login).toBeNull();
+  });
+});
+
+describe('admin restriction', () => {
+  const CAROL = 'user-carol';
+
+  it('tells a user who is not an admin that connecting is not open to them', async () => {
+    const response = record(await request(app).get(PATH).set(as(CAROL)).expect(200));
+    expect(response.body).toMatchObject({ available: true, connected: false, canConnect: false });
+  });
+
+  it('refuses a login from a user who is not an admin, and asks Tiger for nothing', async () => {
+    const response = record(await request(app).post(`${PATH}/login`).set(as(CAROL)).expect(403));
+    expect(response.body.error).toMatch(/limited to the FolioBuddy owner/);
+    expect(mocks.startLogin).not.toHaveBeenCalled();
+    expect(tigerRow(CAROL)).toBeUndefined();
+  });
+
+  it('refuses an account choice from a user who is not an admin', async () => {
+    record(
+      await request(app)
+        .post(`${PATH}/login/account`)
+        .set(as(CAROL))
+        .send({ choiceId: '8c5f0c5e-3f0b-4d0a-9d0b-1f2e3d4c5b6a', index: 0 })
+        .expect(403)
+    );
+  });
+
+  it('refuses everyone when no admin is configured', async () => {
+    delete process.env.ADMIN_USER_IDS;
+    record(await request(app).post(`${PATH}/login`).expect(403));
+    expect(mocks.startLogin).not.toHaveBeenCalled();
+  });
+
+  it('lets the owner reconnect', async () => {
+    await connect();
+    await connect();
+    expect(tigerRow()).toBeDefined();
+    expect(mocks.startLogin).toHaveBeenCalledTimes(2);
+  });
+
+  it('still lets a user who is not an admin cancel a login and disconnect', async () => {
+    record(await request(app).delete(`${PATH}/login`).set(as(CAROL)).expect(204));
+    record(await request(app).delete(PATH).set(as(CAROL)).expect(200));
   });
 });
