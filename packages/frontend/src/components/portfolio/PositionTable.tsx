@@ -28,6 +28,9 @@ import { useCancelPositionHistory, usePositionHistory } from '@/hooks/usePortfol
 import { PositionForm } from './PositionForm';
 import { IbkrCashPanel } from './IbkrCashPanel';
 import { IbkrSyncButton } from './IbkrSyncButton';
+import { TigerSyncButton } from './TigerSyncButton';
+import { TigerCashSummary } from './TigerCashSummary';
+import { brokerCashName, isOwnedTigerPosition } from './tigerSync';
 import { PositionCostChanges } from './PositionCostChanges';
 import { isOwnedIbkrPosition } from './ibkrOwnership';
 import { isIbkrCashPosition } from './ibkrCash';
@@ -541,7 +544,7 @@ export function PositionTable({
     const assetLabel = (
       <AssetLabel
         asset={position.asset}
-        nameOverride={position.ibkrCash ? 'IBKR Cash & Debt' : undefined}
+        nameOverride={brokerCashName(position)}
         badge={
           options.showUnitTrustBadge && isUnitTrust ? (
             <span className="inline-flex h-5 shrink-0 items-center rounded-sm border border-warning/35 bg-warning/15 px-1.5 text-[10px] font-semibold leading-none text-warning">
@@ -882,6 +885,15 @@ export function PositionTable({
           ? ibkrSyncAnchor
           : null
         : null;
+    // Sync Tiger: on a broker group that holds only the owner's Tiger records.
+    const tigerGroup =
+      groupBy === 'broker' &&
+      sectionPositions.length > 0 &&
+      sectionPositions.every(isOwnedTigerPosition);
+    const tigerCash = tigerGroup
+      ? sectionPositions.find((position) => position.asset.category === 'CASH')
+      : undefined;
+    const hasSync = !!syncPosition || tigerGroup;
     const groupPnL = calculatePositionGroupPnL(sectionPositions);
     const formattedGroupPnL =
       groupPnL.pnlUsd === null
@@ -895,7 +907,7 @@ export function PositionTable({
       <div
         className={cn(
           'flex items-center gap-2',
-          syncPosition && 'flex-wrap',
+          hasSync && 'flex-wrap',
           isCompactMobile ? 'mb-0 rounded-md bg-muted/25 px-2' : 'mb-2'
         )}
       >
@@ -904,7 +916,7 @@ export function PositionTable({
             type="button"
             className={cn(
               'group flex min-w-0 flex-1 cursor-pointer select-none items-center gap-2 text-left',
-              syncPosition && 'basis-full sm:basis-auto',
+              hasSync && 'basis-full sm:basis-auto',
               'min-h-11'
             )}
           >
@@ -935,6 +947,11 @@ export function PositionTable({
         {syncPosition && (
           <div className="ml-auto pb-1 sm:pb-0">
             <IbkrSyncButton position={syncPosition} />
+          </div>
+        )}
+        {tigerGroup && (
+          <div className="ml-auto pb-1 empty:hidden sm:pb-0">
+            <TigerSyncButton cashPosition={tigerCash} />
           </div>
         )}
       </div>
@@ -1500,6 +1517,9 @@ export function PositionTable({
           {viewPosition && (
             <div className="space-y-4">
               {isIbkrCashPosition(viewPosition) && <IbkrCashPanel position={viewPosition} />}
+              {!isIbkrCashPosition(viewPosition) && viewPosition.ibkrCash && (
+                <TigerCashSummary cash={viewPosition.ibkrCash} />
+              )}
               {!isIbkrCashPosition(viewPosition) && (
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-1">

@@ -6,6 +6,8 @@ import { formatDate } from './utils';
  * wait 10 minutes, so the poll is slow enough to stay well inside the API rate limit.
  */
 export const TIGER_POLL_MS = 5_000;
+/** The Tiger connection status, shared by Settings and Sync Tiger in Portfolio. */
+export const TIGER_QUERY_KEY = ['brokers', 'tiger'] as const;
 /** Settings warns this many days before Tiger ends the access. */
 export const TIGER_EXPIRY_WARNING_DAYS = 5;
 

@@ -21,8 +21,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { formatDateTime, formatNativePrice, formatNativeAmount } from '@/lib/utils';
-import { useMoneyFormatter } from '@/hooks/useMoneyFormatter';
+import { formatDateTime } from '@/lib/utils';
+import { SyncChangeList } from './SyncChangeList';
 import { isOwnedIbkrPosition } from './ibkrOwnership';
 import { captureAuthSession, isAuthSessionCurrent } from '@/lib/authSession';
 import {
@@ -69,7 +69,6 @@ export function IbkrSyncButton({
 
 function IbkrSyncControl({ position, disabled }: { position: Position; disabled: boolean }) {
   const queryClient = useQueryClient();
-  const { maskMoney, formatQuantity } = useMoneyFormatter();
   const fieldId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const state = useSyncExternalStore(
@@ -341,46 +340,9 @@ function IbkrSyncControl({ position, disabled }: { position: Position; disabled:
                     : 'Your IBKR records match the verified broker capture.'}
                 </p>
               )}
-              {visiblePhase === 'done' &&
-                state.changes &&
-                (state.changes.positions.length > 0 || state.changes.cash.length > 0) && (
-                  <dl className="divide-y text-sm">
-                    {state.changes.positions.map((row) => (
-                      <div key={row.id} className="space-y-1 py-3">
-                        <dt className="font-medium">{row.symbol}</dt>
-                        {row.quantity !== row.previousQuantity && (
-                          <dd>
-                            Shares: {formatQuantity(row.previousQuantity, 'EQUITY')} →{' '}
-                            {formatQuantity(row.quantity, 'EQUITY')}
-                          </dd>
-                        )}
-                        {row.avgCostNative !== row.previousAvgCostNative && (
-                          <dd className="text-muted-foreground">
-                            Average cost:{' '}
-                            {maskMoney(
-                              formatNativePrice(row.previousAvgCostNative, row.costCurrency)
-                            )}{' '}
-                            → {maskMoney(formatNativePrice(row.avgCostNative, row.costCurrency))}
-                          </dd>
-                        )}
-                      </div>
-                    ))}
-                    {state.changes.cash.map((row) => (
-                      <div key={row.currency} className="space-y-1 py-3">
-                        <dt className="font-medium">{row.currency} Cash / Debt</dt>
-                        <dd className="font-mono text-muted-foreground">
-                          {row.previous == null
-                            ? 'Not recorded'
-                            : maskMoney(formatNativeAmount(row.previous, row.currency))}{' '}
-                          →{' '}
-                          {row.current == null
-                            ? 'No balance reported'
-                            : maskMoney(formatNativeAmount(row.current, row.currency))}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                )}
+              {visiblePhase === 'done' && state.changes && (
+                <SyncChangeList positions={state.changes.positions} cash={state.changes.cash} />
+              )}
               {busy && useMacHelper && (
                 <p className="text-sm text-muted-foreground">
                   Keep FolioBuddy open. A private backup is verified before any changes are saved.

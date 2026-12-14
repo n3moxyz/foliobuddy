@@ -59,6 +59,8 @@ interface ConnectedTigerProps {
   checkRunning: boolean;
   starting: boolean;
   disconnecting: boolean;
+  /** False when the server limits connecting to the owner and this user is not the owner. */
+  canReconnect?: boolean;
   onCheck: () => void;
   onReconnect: () => void;
   onDisconnect: () => Promise<void>;
@@ -69,6 +71,7 @@ export function ConnectedTiger({
   checkRunning: running,
   starting,
   disconnecting,
+  canReconnect = true,
   onCheck,
   onReconnect,
   onDisconnect,
@@ -163,21 +166,29 @@ export function ConnectedTiger({
             />
             {running ? 'Checking…' : 'Check Connection'}
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            aria-disabled={reconnectWaiting}
-            className={WAITING_CLASS}
-            onClick={() => {
-              if (!reconnectWaiting) onReconnect();
-            }}
-          >
-            {starting ? 'Starting…' : 'Reconnect'}
-          </Button>
+          {canReconnect && (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-disabled={reconnectWaiting}
+              className={WAITING_CLASS}
+              onClick={() => {
+                if (!reconnectWaiting) onReconnect();
+              }}
+            >
+              {starting ? 'Starting…' : 'Reconnect'}
+            </Button>
+          )}
           <Button ref={triggerRef} variant="outline" size="sm" onClick={() => swap(true)}>
             Disconnect
           </Button>
         </div>
+      )}
+      {!canReconnect && (
+        <p className="text-sm text-muted-foreground">
+          Reconnecting and syncing Tiger is limited to the FolioBuddy owner for now. You can still
+          check or disconnect this connection.
+        </p>
       )}
     </div>
   );

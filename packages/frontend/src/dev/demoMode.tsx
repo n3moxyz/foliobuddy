@@ -1920,7 +1920,9 @@ function findDemoLinkedCashPosition(cashPositionId: string, isFunding: boolean):
     throw new Error('Funding cash position not found');
   }
   if (cashPosition.ibkrCash)
-    throw new Error('Edit IBKR currency balances or sync the broker account instead');
+    throw new Error(
+      'Sync this broker account instead. For IBKR you can also edit its currency balances'
+    );
   if (categoryGroup(cashPosition.asset.category) !== CategoryGroup.STABLES) {
     throw new Error(
       isFunding
@@ -2039,7 +2041,9 @@ function updateDemoPosition(id: string, data: UpdatePositionData) {
     throw new Error('Position not found');
   }
   if (existing.ibkrCash)
-    throw new Error('Edit IBKR currency balances or sync the broker account instead');
+    throw new Error(
+      'Sync this broker account instead. For IBKR you can also edit its currency balances'
+    );
 
   const asset = demoAssets.find((item) => item.id === (data.assetId ?? existing.assetId));
   if (!asset) {
@@ -3125,7 +3129,13 @@ export async function handleDemoApi(url: URL, method: string, init?: RequestInit
   if (path.startsWith('/api/positions/') && method === 'DELETE') {
     const id = path.split('/')[3];
     if (demoPositions.find((p) => p.id === id)?.ibkrCash)
-      return json({ error: 'Edit IBKR currency balances or sync the broker account instead' }, 409);
+      return json(
+        {
+          error:
+            'Sync this broker account instead. For IBKR you can also edit its currency balances',
+        },
+        409
+      );
     const before = demoPositions.length;
     demoPositions = demoPositions.filter((position) => position.id !== id);
     demoPositionHistory = demoPositionHistory.filter((entry) => entry.positionId !== id);
