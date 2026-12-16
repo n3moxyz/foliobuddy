@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { isValidTimeZone, resolvePreference } from '../lib/snapshotSchedule.js';
+import { resolveBrokerSync } from '../lib/brokerSyncSchedule.js';
 import { socketService } from '../services/socketService.js';
 
 const router = Router();
@@ -48,6 +49,7 @@ const PREFERENCE_SELECT = {
   snapshotTimezone: true,
   perpExposureUsd: true,
   reducePercentages: true,
+  brokerSyncHour: true,
 } as const;
 
 type PreferenceRow = {
@@ -55,6 +57,7 @@ type PreferenceRow = {
   snapshotTimezone: string;
   perpExposureUsd: number | null;
   reducePercentages?: number[];
+  brokerSyncHour?: number | null;
 };
 
 const updatePreferencesSchema = z
@@ -68,6 +71,8 @@ const updatePreferencesSchema = z
       .optional(),
     perpExposureUsd: z.number().finite().min(0).max(MAX_PERP_EXPOSURE_USD).optional(),
     reducePercentages: reducePercentagesSchema.optional(),
+    // null: the app default hour (lib/brokerSyncSchedule.ts).
+    brokerSyncHour: z.number().int().min(0).max(23).nullable().optional(),
   })
   .strict()
   .refine(
@@ -75,7 +80,8 @@ const updatePreferencesSchema = z
       data.snapshotHour !== undefined ||
       data.snapshotTimezone !== undefined ||
       data.perpExposureUsd !== undefined ||
-      data.reducePercentages !== undefined,
+      data.reducePercentages !== undefined ||
+      data.brokerSyncHour !== undefined,
     { message: 'Provide at least one preference' }
   );
 
@@ -91,6 +97,10 @@ function toPreferencesResponse(row: PreferenceRow | null) {
       ? storedPerpExposure
       : null;
   const parsedPercentages = reducePercentagesSchema.safeParse(row?.reducePercentages);
+  const brokerSync = resolveBrokerSync({
+    snapshotTimezone: timeZone,
+    brokerSyncHour: row?.brokerSyncHour,
+  });
   return {
     snapshotHour: hour,
     snapshotTimezone: timeZone,
@@ -98,6 +108,9 @@ function toPreferencesResponse(row: PreferenceRow | null) {
     reducePercentages: parsedPercentages.success
       ? parsedPercentages.data
       : DEFAULT_REDUCE_PERCENTAGES,
+    // null: the app default, which `brokerSyncDefaultHour` names in the same zone today.
+    brokerSyncHour: brokerSync.isDefault ? null : brokerSync.hour,
+    brokerSyncDefaultHour: resolveBrokerSync({ snapshotTimezone: timeZone }).hour,
   };
 }
 

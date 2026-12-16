@@ -17,7 +17,6 @@ import { usePositions } from '@/hooks/usePortfolio';
 import { formatDateTime, formatTrimmedNumber } from '@/lib/utils';
 import { isNonNegativeNumberInput } from '@/lib/formValidation';
 import { isIbkrCashPosition } from './ibkrCash';
-import { IbkrSyncButton } from './IbkrSyncButton';
 import { IbkrBackgroundSync } from './IbkrBackgroundSync';
 import { Plus, Trash2 } from 'lucide-react';
 
@@ -229,7 +228,6 @@ function IbkrCashEditor({
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        <IbkrSyncButton position={position} disabled={busy} />
         <Button
           type="button"
           variant="outline"

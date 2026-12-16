@@ -43,6 +43,7 @@ const PREFERENCE_SELECT = {
   snapshotTimezone: true,
   perpExposureUsd: true,
   reducePercentages: true,
+  brokerSyncHour: true,
 };
 
 describe('portfolio group orders', () => {
@@ -118,6 +119,9 @@ describe('users routes — user preferences', () => {
         snapshotTimezone: 'Asia/Tokyo',
         perpExposureUsd: 350_000,
         reducePercentages: [25, 50, 75, 100],
+        // No stored sync hour: the default, 13:00 UTC, is 22:00 in Tokyo.
+        brokerSyncHour: null,
+        brokerSyncDefaultHour: 22,
       });
       expect(mocks.userFindUnique).toHaveBeenCalledWith({
         where: { id: 'test-user-id' },
@@ -141,7 +145,29 @@ describe('users routes — user preferences', () => {
         snapshotTimezone: 'Asia/Singapore',
         perpExposureUsd: null,
         reducePercentages: [25, 50, 75, 100],
+        brokerSyncHour: null,
+        brokerSyncDefaultHour: 21,
       });
+    });
+
+    it('returns a stored broker sync hour, and drops a corrupted one to the default', async () => {
+      mocks.userFindUnique.mockResolvedValueOnce({
+        snapshotHour: 5,
+        snapshotTimezone: 'Asia/Singapore',
+        perpExposureUsd: null,
+        brokerSyncHour: 19,
+      });
+      const stored = await request(app).get('/api/users/me/preferences');
+      expect(stored.body).toMatchObject({ brokerSyncHour: 19, brokerSyncDefaultHour: 21 });
+
+      mocks.userFindUnique.mockResolvedValueOnce({
+        snapshotHour: 5,
+        snapshotTimezone: 'Asia/Singapore',
+        perpExposureUsd: null,
+        brokerSyncHour: 99,
+      });
+      const corrupted = await request(app).get('/api/users/me/preferences');
+      expect(corrupted.body).toMatchObject({ brokerSyncHour: null, brokerSyncDefaultHour: 21 });
     });
 
     it.each([
@@ -225,6 +251,8 @@ describe('users routes — user preferences', () => {
         snapshotTimezone: 'Asia/Singapore',
         perpExposureUsd: null,
         reducePercentages: [25, 50, 75, 100],
+        brokerSyncHour: null,
+        brokerSyncDefaultHour: 21,
       });
       expect(mocks.userUpdate).toHaveBeenCalledWith({
         where: { id: 'test-user-id' },
@@ -249,6 +277,30 @@ describe('users routes — user preferences', () => {
       expect(mocks.userUpdate).toHaveBeenCalledWith(
         expect.objectContaining({ data: { snapshotHour: 22 } })
       );
+    });
+
+    it.each([
+      ['a chosen hour', 18],
+      ['null, back to the default', null],
+    ])('stores the broker sync hour for the caller only: %s', async (_label, brokerSyncHour) => {
+      mocks.userUpdate.mockResolvedValue({
+        snapshotHour: 5,
+        snapshotTimezone: 'Asia/Singapore',
+        perpExposureUsd: null,
+        brokerSyncHour,
+      });
+
+      const response = await request(app)
+        .patch('/api/users/me/preferences')
+        .send({ brokerSyncHour });
+
+      expect(response.status).toBe(200);
+      expect(response.body.brokerSyncHour).toBe(brokerSyncHour);
+      expect(mocks.userUpdate).toHaveBeenCalledWith({
+        where: { id: 'test-user-id' },
+        data: { brokerSyncHour },
+        select: PREFERENCE_SELECT,
+      });
     });
 
     it('stores a positive USD perp exposure for the caller only', async () => {
@@ -302,6 +354,10 @@ describe('users routes — user preferences', () => {
       ['string perp exposure', { perpExposureUsd: '350000' }],
       ['null perp exposure', { perpExposureUsd: null }],
       ['perp exposure above the cap', { perpExposureUsd: 1_000_000_000_001 }],
+      ['broker sync hour above 23', { brokerSyncHour: 24 }],
+      ['negative broker sync hour', { brokerSyncHour: -1 }],
+      ['fractional broker sync hour', { brokerSyncHour: 20.5 }],
+      ['string broker sync hour', { brokerSyncHour: '21' }],
       ['empty body', {}],
       ['unknown field', { snapshotHour: 5, foo: 'bar' }],
     ])('rejects %s with 400 and does not touch the database', async (_label, body) => {

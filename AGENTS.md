@@ -100,7 +100,7 @@ See [the private CI runbook](docs/solutions/2026-10-25-private-ci-access.md) bef
 
 ## Architecture
 
-Static frontend (React + Vite) → HTTP + Clerk JWT → Express backend → Prisma → Postgres 17 (private network). Background jobs (node-cron): price refresh (every min), manager NAVs (startup + hourly :05), snapshots (daily 5am SGT / weekly Sun / monthly 1st), FX rates (startup/hourly).
+Static frontend (React + Vite) → HTTP + Clerk JWT → Express backend → Prisma → Postgres 17 (private network). Background jobs (node-cron): price refresh (every min), manager NAVs (startup + hourly :05), snapshots (daily 5am SGT / weekly Sun / monthly 1st), FX rates (startup/hourly), broker sync (hourly :10).
 
 ## Key Patterns
 
@@ -193,7 +193,7 @@ Tickers repeat across classes (USDE, BTC): reuse catalog rows by identity, then 
 
 ### Broker Credentials
 
-`BrokerCredential` holds one read-only broker token per user and connector: AES-256-GCM, random IV, `userId`+connector as associated data, key `BROKER_TOKEN_KEY` (missing/malformed → feature off, server still starts). Only `services/brokers/credentialStore.ts` names the table; decrypt only in the connector call; never return or log a token (test-enforced). [Details](docs/plans/2026-12-01-read-only-broker-connectors.md#phase-2-step-2-what-was-built-and-decided). Tiger: device login, read scopes, needs `TIGER_OAUTH_CLIENT_ID`; connect + sync are `ADMIN_USER_IDS`-only. Sync Tiger: preview held in server memory, apply takes only `previewState`, runs carry `storageLocation`; keep IBKR golden digests ([details](docs/plans/2026-12-01-read-only-broker-connectors.md#phase-3-step-3-what-was-built-and-decided)).
+`BrokerCredential` holds one read-only broker token per user and connector: AES-256-GCM, random IV, `userId`+connector as associated data, key `BROKER_TOKEN_KEY` (missing/malformed → feature off, server still starts). Only `services/brokers/credentialStore.ts` names the table; decrypt only in the connector call; never return or log a token (test-enforced). [Details](docs/plans/2026-12-01-read-only-broker-connectors.md#phase-2-step-2-what-was-built-and-decided). Tiger: device login, read scopes, needs `TIGER_OAUTH_CLIENT_ID`; connect + sync `ADMIN_USER_IDS`-only. Daily auto sync (`brokerAutoSync.ts`, `User.brokerSyncHour`, one claim per local day) saves routine changes only (`autoSyncPolicy.ts`), else `needs-review`; apply takes only `previewState`; keep IBKR golden digests ([details](docs/plans/2026-12-01-read-only-broker-connectors.md#daily-automatic-sync-built-2026-12-16)).
 
 ### WebSocket CORS
 

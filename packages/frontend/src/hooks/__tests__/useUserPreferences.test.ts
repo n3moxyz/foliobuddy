@@ -50,4 +50,31 @@ describe('preference cache updates', () => {
       expect(saved.snapshotHour).toBe(outcome === 'success' ? 6 : 5);
     }
   );
+
+  it('takes the new default broker sync hour with a timezone change', async () => {
+    const initial: UserPreferences = {
+      snapshotHour: 5,
+      snapshotTimezone: 'Asia/Singapore',
+      perpExposureUsd: null,
+      brokerSyncHour: null,
+      brokerSyncDefaultHour: 21,
+    };
+    vi.mocked(api.updateUserPreferences).mockResolvedValue({
+      ...initial,
+      snapshotTimezone: 'Asia/Tokyo',
+      brokerSyncDefaultHour: 22,
+    });
+    const client = createTestQueryClient();
+    client.setQueryData(USER_PREFERENCES_QUERY_KEY, initial);
+    const { result } = renderHook(() => useUpdateUserPreferences(), {
+      wrapper: createQueryClientWrapper(client),
+    });
+    await act(async () => {
+      await result.current.mutateAsync({ snapshotTimezone: 'Asia/Tokyo' });
+    });
+    expect(client.getQueryData<UserPreferences>(USER_PREFERENCES_QUERY_KEY)).toMatchObject({
+      snapshotTimezone: 'Asia/Tokyo',
+      brokerSyncDefaultHour: 22,
+    });
+  });
 });

@@ -9,6 +9,7 @@ const table = vi.hoisted(() => ({
   current: null as ReturnType<typeof brokerCredentialTable> | null,
 }));
 const mocks = vi.hoisted(() => ({
+  autoSync: { deleteAutoSyncs: vi.fn(), markAutoSyncReviewed: vi.fn(), latestAutoSyncs: vi.fn() },
   startLogin: vi.fn(),
   pollToken: vi.fn(),
   refresh: vi.fn(),
@@ -27,6 +28,10 @@ vi.mock('../../lib/prisma.js', () => ({
   },
 }));
 vi.mock('../../lib/logger.js', () => ({ logger: mocks.logger }));
+vi.mock('../../services/brokers/autoSyncRecord.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../services/brokers/autoSyncRecord.js')>()),
+  ...mocks.autoSync,
+}));
 vi.mock('../../lib/sentry.js', () => ({
   Sentry: { captureException: mocks.captureException },
   initSentry: vi.fn(),
@@ -477,6 +482,7 @@ describe('disconnect', () => {
     expect(mocks.revoke).toHaveBeenCalledWith(CLIENT, REFRESH);
     expect(tigerRow()).toBeUndefined();
     expect(tigerRow(BOB)).toBeDefined();
+    expect(mocks.autoSync.deleteAutoSyncs).toHaveBeenCalledWith(ALICE, 'tiger-oauth');
     expect(record(await request(app).get(PATH).expect(200)).body.connected).toBe(false);
   });
 

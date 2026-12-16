@@ -350,6 +350,21 @@ describe('demo mode API mock', () => {
     expect(resetPreferences.perpExposureUsd).toBeNull();
   });
 
+  it('round-trips the broker sync hour and mocks no broker route', async () => {
+    await demoRequest('/users/me/preferences', 'PATCH', { brokerSyncHour: 18 });
+    const saved = await readJson<{ brokerSyncHour: number | null }>(
+      await demoRequest('/users/me/preferences')
+    );
+    expect(saved.brokerSyncHour).toBe(18);
+    resetDemoDataForTests();
+    const reset = await readJson<{ brokerSyncHour: number | null; brokerSyncDefaultHour: number }>(
+      await demoRequest('/users/me/preferences')
+    );
+    expect(reset).toMatchObject({ brokerSyncHour: null, brokerSyncDefaultHour: 21 });
+    for (const path of ['/brokers/sync/status', '/brokers/ibkr-flex/sync', '/brokers/tiger'])
+      expect(await handleDemoApi(apiUrl(path), 'GET', { method: 'GET' })).toBeNull();
+  });
+
   it('round-trips custom reduce percentages and restores defaults on demo reset', async () => {
     await demoRequest('/users/me/preferences', 'PATCH', { reducePercentages: [10, 20, 60, 100] });
     const saved = await readJson<{ reducePercentages: number[] }>(

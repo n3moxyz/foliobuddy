@@ -220,6 +220,29 @@ export interface BrokerSyncRun {
   restoredAt: string | null;
 }
 
+/** The IBKR review: the same server-held preview as Tiger, read from one Flex report. */
+export type IbkrFlexSyncStatus = TigerSyncStatus;
+export type IbkrFlexSyncResult = TigerSyncResult;
+
+/** A broker connection that FolioBuddy syncs by itself once a day. */
+export type AutoSyncConnector = 'ibkr-flex' | 'tiger-oauth';
+
+/** The last daily automatic sync of one connection, from `GET /brokers/sync/status`. */
+export interface AutoSyncRun {
+  result: 'running' | 'synced' | 'no-change' | 'needs-review' | 'reconnect' | 'failed';
+  /** A fixed code naming why, or null. Never broker data. */
+  reason: string | null;
+  at: string;
+  /** The saved sync, when this run saved one. */
+  runId: string | null;
+  /** The run left changes for the owner to save or dismiss. */
+  needsReview: boolean;
+}
+
+export type AutoSyncStatus =
+  | { available: false }
+  | { available: true; connectors: Record<AutoSyncConnector, AutoSyncRun | null> };
+
 export interface IbkrSyncDevice {
   deviceId: string;
   cashPositionId: string;

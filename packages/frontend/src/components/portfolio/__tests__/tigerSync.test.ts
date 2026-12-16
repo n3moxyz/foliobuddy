@@ -6,7 +6,7 @@ import {
   canSyncTiger,
   isOwnedTigerPosition,
   isTigerCashPosition,
-  tigerSyncChanges,
+  brokerSyncChanges,
   tigerSyncFailure,
 } from '../tigerSync';
 
@@ -80,7 +80,7 @@ describe('Tiger sync helpers', () => {
   });
 
   it('lists only the holdings and currencies that change', () => {
-    const changes = tigerSyncChanges(
+    const changes = brokerSyncChanges(
       [
         row({ id: 'same' }),
         row({ id: 'shares', symbol: 'BOLT', quantity: 12 }),
@@ -106,7 +106,7 @@ describe('Tiger sync helpers', () => {
   });
 
   it('shows every currency as new before the first sync', () => {
-    expect(tigerSyncChanges([], cash([['USD', 40]]), null).cash).toEqual([
+    expect(brokerSyncChanges([], cash([['USD', 40]]), null).cash).toEqual([
       { currency: 'USD', previous: null, current: 40 },
     ]);
   });

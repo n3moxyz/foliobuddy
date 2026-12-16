@@ -140,14 +140,20 @@ export function tigerSnapshot(overrides: Partial<BrokerSnapshot> = {}): BrokerSn
 export function fakeSyncTx(positions: FakeRow[], runs: FakeRow[] = []) {
   const costChanges: FakeRow[] = [];
   const queries: FakeRow[] = [];
+  // `custodyOf: { not: null }` selects the rows held for others. A query that names no
+  // storage type reads every type.
+  const custodyMatches = (value: unknown, where: unknown) =>
+    where && typeof where === 'object' && 'not' in where && where.not === null
+      ? value != null
+      : value === where;
   const matches = (p: FakeRow, where: FakeRow) =>
     p.userId === where.userId &&
-    p.storageType === where.storageType &&
+    (where.storageType === undefined || p.storageType === where.storageType) &&
     p.storageLocation === where.storageLocation &&
-    p.custodyOf === where.custodyOf &&
+    custodyMatches(p.custodyOf, where.custodyOf) &&
     (!where.asset || p.asset.category === where.asset.category);
   const runMatches = (r: FakeRow, where: FakeRow) =>
-    r.id === where.id &&
+    (where.id === undefined || r.id === where.id) &&
     r.userId === where.userId &&
     (where.storageLocation === undefined || r.storageLocation === where.storageLocation);
   return {
@@ -164,7 +170,11 @@ export function fakeSyncTx(positions: FakeRow[], runs: FakeRow[] = []) {
       }),
     },
     ibkrSyncRun: {
-      findFirst: vi.fn(async ({ where }: any) => runs.find((r) => runMatches(r, where)) ?? null),
+      // With `orderBy`, the newest run: runs are kept in the order they were created.
+      findFirst: vi.fn(async ({ where, orderBy }: any) => {
+        const found = runs.filter((r) => runMatches(r, where));
+        return (orderBy ? found[found.length - 1] : found[0]) ?? null;
+      }),
       findMany: vi.fn(async ({ where }: any) =>
         runs.filter((r) => r.userId === where.userId && r.storageLocation === where.storageLocation)
       ),

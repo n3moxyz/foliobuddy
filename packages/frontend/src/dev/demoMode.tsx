@@ -1483,6 +1483,9 @@ const INITIAL_DEMO_PREFERENCES: UserPreferences = {
   snapshotTimezone: 'Asia/Singapore',
   perpExposureUsd: null,
   reducePercentages: [25, 50, 75, 100],
+  // The demo has no broker connection. The hour still shows in Settings → Broker Sync.
+  brokerSyncHour: null,
+  brokerSyncDefaultHour: 21,
 };
 let demoPreferences: UserPreferences = { ...INITIAL_DEMO_PREFERENCES };
 let demoGroupOrders: PortfolioGroupOrders = {};
