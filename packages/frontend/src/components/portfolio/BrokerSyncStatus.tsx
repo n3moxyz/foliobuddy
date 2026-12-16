@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { tigerExpiry } from '@/lib/tiger';
@@ -14,6 +15,8 @@ import { canSyncTiger } from './tigerSync';
 
 /** The status changes once a day. A minute keeps group headers from refetching it. */
 const STATUS_STALE_MS = 60_000;
+/** The daily sync can finish while Portfolio stays open, so the status is read again. */
+const STATUS_POLL_MS = 5 * 60_000;
 
 /**
  * Under an IBKR or Tiger broker group: when the daily sync last ran and what it did. When
@@ -28,10 +31,14 @@ export function BrokerSyncStatus({
   review: BrokerReview;
   cashPosition?: Position;
 }) {
+  // An open review stays mounted after its save clears the notice, so its result is seen.
+  const [reviewOpen, setReviewOpen] = useState(false);
   const auto = useQuery({
     queryKey: AUTO_SYNC_QUERY_KEY,
     queryFn: api.getAutoSyncStatus,
     staleTime: STATUS_STALE_MS,
+    refetchInterval: STATUS_POLL_MS,
+    refetchOnWindowFocus: true,
     retry: false,
   });
   const connection = useQuery({
@@ -68,11 +75,17 @@ export function BrokerSyncStatus({
           </span>
         )}
       </p>
-      {run?.needsReview && line.tone !== 'warning' && (
+      {((run?.needsReview && line.tone !== 'warning') || reviewOpen) && (
         <div className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/10 p-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm">{autoSyncReviewNotice(run, review)}</p>
+          <p className="text-sm">
+            {run?.needsReview ? autoSyncReviewNotice(run, review) : `${review.broker} review`}
+          </p>
           <div className="shrink-0">
-            <BrokerSyncReview review={review} cashPosition={cashPosition} />
+            <BrokerSyncReview
+              review={review}
+              cashPosition={cashPosition}
+              onOpenChange={setReviewOpen}
+            />
           </div>
         </div>
       )}

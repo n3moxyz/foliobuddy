@@ -25,6 +25,8 @@ interface BrokerSyncReviewProps {
   review: BrokerReview;
   /** The broker's cash record, for the cash balances before the sync. */
   cashPosition?: Position;
+  /** Tells the host when the dialog opens or closes, so it stays mounted while open. */
+  onOpenChange?: (open: boolean) => void;
 }
 
 /**
@@ -32,10 +34,14 @@ interface BrokerSyncReviewProps {
  * and shows what would change. The owner saves the changes or dismisses the review. Nothing
  * is saved until the owner confirms.
  */
-export function BrokerSyncReview({ review, cashPosition }: BrokerSyncReviewProps) {
+export function BrokerSyncReview({ review, cashPosition, onOpenChange }: BrokerSyncReviewProps) {
   const client = useQueryClient();
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(false);
+  const setOpen = (next: boolean) => {
+    setOpenState(next);
+    onOpenChange?.(next);
+  };
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<TigerSyncResult | null>(null);
   const sync = useQuery({

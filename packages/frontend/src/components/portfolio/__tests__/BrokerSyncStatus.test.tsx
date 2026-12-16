@@ -223,6 +223,28 @@ describe('a sync that waits for review', () => {
     );
   });
 
+  it('keeps the saved result open after the save clears the notice', async () => {
+    vi.mocked(api.applyIbkrFlexSync).mockImplementation(async () => {
+      // The save marks the review done, so the next status read has no notice.
+      vi.mocked(api.getAutoSyncStatus).mockResolvedValue(status(run()));
+      return {
+        applied: true,
+        verified: false,
+        runId: 'run-2',
+        unchanged: false,
+        review: preview.state === 'ready' ? preview.review : [],
+        cash,
+      };
+    });
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: 'Review Changes' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(api.getAutoSyncStatus).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('Saved, but not verified')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
   it('dismisses the review without saving', async () => {
     mount();
     fireEvent.click(await screen.findByRole('button', { name: 'Review Changes' }));
