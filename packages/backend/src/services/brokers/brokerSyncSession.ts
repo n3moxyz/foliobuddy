@@ -78,6 +78,26 @@ export interface ApplyInput {
   held: ConnectionHeld;
   /** Fixed text for a connection that changed after the read. */
   disconnected: string;
+  /**
+   * More checks inside the write's transaction, after the connection check and before the
+   * write. A throw saves nothing. The automatic sync checks owner edits and custody here.
+   */
+  guard?: (tx: SyncTx) => Promise<void>;
+}
+
+export type SyncTx = Parameters<Parameters<typeof navTransaction>[0]>[0];
+
+/** The save committed, but the second read failed. The run exists, so report it unverified. */
+async function verifySaved(userId: string, runId: string, location: SyncLocation) {
+  try {
+    return await ibkrRunMatchesSavedRows(userId, runId, location);
+  } catch (error) {
+    logger.error('Broker sync verification read failed', {
+      location,
+      name: error instanceof Error ? error.name : typeof error,
+    });
+    return false;
+  }
 }
 
 /**
@@ -89,6 +109,7 @@ export async function applyBrokerSnapshot(userId: string, input: ApplyInput, fai
   const result = await navTransaction(async (tx) => {
     if (!(await input.held(tx, userId, input.connectedAt, input.accountRef)))
       throw new BrokerDisconnectedError(input.disconnected);
+    await input.guard?.(tx);
     return reconcileIbkrInTransaction(tx, userId, {
       kind: 'sync',
       cashPositionId: input.cashPositionId,
@@ -98,7 +119,7 @@ export async function applyBrokerSnapshot(userId: string, input: ApplyInput, fai
     });
   });
   if (!result.applied || !('runId' in result) || !result.runId) throw new AppError(failed, 500);
-  const verified = await ibkrRunMatchesSavedRows(userId, result.runId, input.location);
+  const verified = await verifySaved(userId, result.runId, input.location);
   return { runId: result.runId, unchanged: result.unchanged, verified };
 }
 
@@ -140,6 +161,8 @@ type Ready = {
   review: Review;
   cash: Cash;
   applying: boolean;
+  /** When this read started. A saved review covers automatic runs that started before it. */
+  readAt: number;
 };
 /** `result` is a fixed connection result code. `message` is a fixed or reconcile refusal text. */
 type Failed = { state: 'failed'; expiresAt: number; result?: BrokerResult; message?: string };
@@ -233,6 +256,7 @@ export function createSyncSessions(config: SessionConfig) {
           ...failure,
         });
     };
+    const readAt = now();
     try {
       if (!read) return fail({ message: messages.failed });
       const fetched = await read();
@@ -260,6 +284,7 @@ export function createSyncSessions(config: SessionConfig) {
         review: preview.review,
         cash: preview.cash,
         applying: false,
+        readAt,
       });
     } catch (error) {
       // A reconcile refusal is fixed text plus the owner's own ticker. Anything else is not shown.
@@ -291,7 +316,10 @@ export function createSyncSessions(config: SessionConfig) {
     return 'queued';
   }
 
-  /** Saves the reviewed preview. `previewState` is the state the owner reviewed. */
+  /**
+   * Saves the reviewed preview. `previewState` is the state the owner reviewed. `readAt`
+   * is when its read started, for the caller only: it is not part of the reply.
+   */
   async function apply(userId: string, previewState: string, now = Date.now()) {
     const session = sessions.get(userId);
     if (!session || session.state !== 'ready') throw new AppError(messages.expired, 409);
@@ -308,7 +336,13 @@ export function createSyncSessions(config: SessionConfig) {
         { ...session, location, held: config.held, disconnected: messages.disconnected },
         messages.failed
       );
-      return { applied: true as const, ...saved, review: session.review, cash: session.cash };
+      return {
+        applied: true as const,
+        ...saved,
+        review: session.review,
+        cash: session.cash,
+        readAt: new Date(session.readAt),
+      };
     } finally {
       // Saved or refused, this preview is spent: a refusal means the records or the
       // connection changed, so the owner reads the broker again.

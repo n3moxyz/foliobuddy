@@ -124,18 +124,28 @@ export function autoSyncLine(run: AutoSyncRun | null, review: BrokerReview): Aut
   }
 }
 
-/** Why the daily sync left changes for review, keyed by the server's fixed codes. */
-const REVIEW_REASONS: Record<string, string> = {
-  'new-link': 'A holding would be linked to the broker for the first time.',
-  closes: 'A holding would close.',
-  'unexplained-quantity': 'A share count changed, and no trade in the report explains it.',
-  refused: 'FolioBuddy could not match the broker data to your records.',
+/**
+ * Why the daily sync left changes for review, keyed by the server's fixed codes. The
+ * cost-jump text repeats the server's COST_JUMP_LIMIT (10%).
+ */
+const REVIEW_REASONS: Record<string, (broker: string) => string> = {
+  edited: (broker) =>
+    `Your ${broker} records changed after the last sync, or a sync was undone. FolioBuddy does not overwrite your edits by itself.`,
+  'new-link': () => 'A holding would be linked to the broker for the first time.',
+  closes: () => 'A holding would close.',
+  custody: (broker) =>
+    `You hold shares for someone else at ${broker}, so the broker's share count may include them.`,
+  'unexplained-quantity': () => 'A share count changed, and no trade in the report explains it.',
+  'cost-jump': () =>
+    'An average cost changed by more than 10% with no trade to explain it, or became zero.',
+  refused: () => 'FolioBuddy could not match the broker data to your records.',
 };
 
 /** The notice on a broker group whose daily sync waits for review. */
 export function autoSyncReviewNotice(run: AutoSyncRun, review: BrokerReview): string {
   if (run.reason === 'unverified')
     return `The daily ${review.broker} sync saved, but a record changed before FolioBuddy could check it. Review your ${review.broker} holdings.`;
-  const why = (run.reason && REVIEW_REASONS[run.reason]) ?? 'Some changes need your review.';
+  const reason = run.reason ? REVIEW_REASONS[run.reason] : undefined;
+  const why = reason ? reason(review.broker) : 'Some changes need your review.';
   return `${why} The daily ${review.broker} sync saved nothing.`;
 }

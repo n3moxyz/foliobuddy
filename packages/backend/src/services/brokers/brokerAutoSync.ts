@@ -1,8 +1,14 @@
 import { isAdminUser } from '../../lib/authorization.js';
 import { logger } from '../../lib/logger.js';
 import { AppError } from '../../middleware/errorHandler.js';
-import { StaleBrokerReadError, type SyncLocation } from '../ibkrSyncService.js';
-import { classifyAutoSync, needsReconnect } from './autoSyncPolicy.js';
+import { latestRunState, StaleBrokerReadError, type SyncLocation } from '../ibkrSyncService.js';
+import { navTransaction } from '../unitTrustNavService.js';
+import {
+  classifyAutoSync,
+  needsReconnect,
+  type AutoSyncFacts,
+  type ReviewReason,
+} from './autoSyncPolicy.js';
 import {
   claimAutoSync,
   finishAutoSync,
@@ -14,6 +20,8 @@ import {
   BrokerDisconnectedError,
   previewBrokerSnapshot,
   type ConnectionHeld,
+  type HeldPreview,
+  type SyncTx,
 } from './brokerSyncSession.js';
 import type { BrokerKeyring } from './credentialCrypto.js';
 import {
@@ -76,8 +84,52 @@ function read(userId: string, connector: AutoSyncConnector, deps: AutoSyncDeps) 
   return fetchStoredTigerSnapshot(userId, deps.keyring, deps.tiger!);
 }
 
+/** The facts changed between the decision and the save. The save's transaction saved nothing. */
+class AutoSyncReviewError extends Error {
+  constructor(readonly reason: ReviewReason) {
+    super('The automatic sync needs a review');
+    this.name = 'AutoSyncReviewError';
+  }
+}
+
+/**
+ * The database facts the decision needs: how the rows relate to the newest sync run, and
+ * which assets also have a "Held for Others" row at the location. Any storage type counts.
+ * Sequential: both reads share one transaction. Exported for the real-Postgres CI check.
+ */
+export async function autoSyncFacts(
+  tx: SyncTx,
+  userId: string,
+  location: SyncLocation
+): Promise<AutoSyncFacts> {
+  const latest = await latestRunState(tx, userId, location);
+  const custody = await tx.position.findMany({
+    where: { userId, storageLocation: location, custodyOf: { not: null } },
+    select: { assetId: true },
+  });
+  return { latest, custodyAssetIds: new Set(custody.map((row) => row.assetId)) };
+}
+
+/**
+ * Decides again inside the save's transaction, so an owner edit, an undo or a new custody
+ * row that lands after the first decision stops the save. The preview's rows are bound by
+ * its state, so only the facts can change.
+ */
+function decideAgain(
+  userId: string,
+  location: SyncLocation,
+  snapshot: BrokerSnapshot,
+  preview: HeldPreview
+) {
+  return async (tx: SyncTx) => {
+    const decision = classifyAutoSync(snapshot, preview, await autoSyncFacts(tx, userId, location));
+    if (!decision.routine) throw new AutoSyncReviewError(decision.reason);
+  };
+}
+
 /** A refusal from the reconcile or the apply, as a fixed outcome. Rethrows anything else. */
 function refusal(error: unknown): AutoSyncOutcome {
+  if (error instanceof AutoSyncReviewError) return { result: 'needs-review', reason: error.reason };
   if (error instanceof StaleBrokerReadError) return { result: 'no-change', reason: 'stale' };
   if (error instanceof BrokerDisconnectedError) return { result: 'failed', reason: 'disconnected' };
   if (error instanceof AppError && error.statusCode < 500)
@@ -102,7 +154,8 @@ async function reconcile(
   // The same read was saved before: nothing new since the last run.
   if (preview.applied || !('state' in preview) || !preview.state)
     return { result: 'no-change', reason: 'already-saved' };
-  const decision = classifyAutoSync(snapshot, preview);
+  const facts = await navTransaction((tx) => autoSyncFacts(tx, userId, broker.location));
+  const decision = classifyAutoSync(snapshot, preview, facts);
   if (!decision.routine) return { result: 'needs-review', reason: decision.reason };
   try {
     const saved = await applyBrokerSnapshot(
@@ -116,6 +169,7 @@ async function reconcile(
         accountRef: snapshot.accountRef!,
         held: broker.held,
         disconnected: 'disconnected',
+        guard: decideAgain(userId, broker.location, snapshot, preview),
       },
       'failed'
     );

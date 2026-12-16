@@ -243,6 +243,28 @@ describe('a sync that waits for review', () => {
     expect(dialog).not.toHaveTextContent('321.5');
   });
 
+  it.each([
+    [
+      'edited',
+      'Your IBKR records changed after the last sync, or a sync was undone. FolioBuddy does not overwrite your edits by itself. The daily IBKR sync saved nothing.',
+    ],
+    [
+      'custody',
+      "You hold shares for someone else at IBKR, so the broker's share count may include them. The daily IBKR sync saved nothing.",
+    ],
+    [
+      'cost-jump',
+      'An average cost changed by more than 10% with no trade to explain it, or became zero. The daily IBKR sync saved nothing.',
+    ],
+  ])('explains a %s review in its own words', async (reason, text) => {
+    vi.mocked(api.getAutoSyncStatus).mockResolvedValue(
+      status(run({ result: 'needs-review', reason, runId: null, needsReview: true }))
+    );
+    mount();
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Review Changes' })).toBeInTheDocument();
+  });
+
   it('shows a refused review as the server’s fixed text', async () => {
     vi.mocked(api.previewIbkrFlexSync).mockResolvedValue({
       state: 'failed',

@@ -801,6 +801,35 @@ export async function ibkrRunMatchesSavedRows(
   });
 }
 
+/**
+ * How the saved rows at a location relate to that location's newest run. The automatic
+ * sync saves only from `current`. `none`: no run yet. `edited`: the newest run was undone,
+ * or the rows changed after it (an owner edit, a new row or a removed row).
+ */
+export type LatestRunState = 'current' | 'edited' | 'none';
+
+export async function latestRunState(
+  tx: Tx,
+  userId: string,
+  location: SyncLocation
+): Promise<LatestRunState> {
+  const run = await tx.ibkrSyncRun.findFirst({
+    where: { userId, storageLocation: location },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { after: true, restoredAt: true },
+  });
+  if (!run) return 'none';
+  if (run.restoredAt) return 'edited';
+  return hash(await savedCheckpoints(tx, userId, location)) === hash(run.after)
+    ? 'current'
+    : 'edited';
+}
+
+/** The owner's saved rows at a location, as a run's checkpoint stores them. */
+export async function savedCheckpoints(tx: Tx, userId: string, location: SyncLocation) {
+  return (await rowsFor(tx, userId, location)).map(checkpoint);
+}
+
 export async function ibkrRuns(userId: string, location: SyncLocation = IBKR) {
   return prisma.ibkrSyncRun.findMany({
     where: { userId, storageLocation: location },
