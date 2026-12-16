@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.77.1
+
+- Remove "Flex vs Codex Check" from Settings. It said that FolioBuddy compares IBKR reports each day, but the daily sync replaced that check in v1.77.0.
+
 ## v1.77.0
 
 - FolioBuddy now syncs your connected IBKR and Tiger accounts by itself, once a day. Connect each broker once in Settings. The Sync IBKR and Sync Tiger buttons are gone.

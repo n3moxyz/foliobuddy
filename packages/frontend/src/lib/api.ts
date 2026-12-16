@@ -38,7 +38,6 @@ import type {
   IbkrFlexSyncResult,
   AutoSyncConnector,
   AutoSyncStatus,
-  FlexComparison,
   PaginatedResponse,
   ParsedStatementResponse,
   NewsEnrichmentResponse,
@@ -227,8 +226,6 @@ export const api = {
     }),
   testIbkrFlex: () => request<IbkrFlexStatus>('/brokers/ibkr-flex/test', { method: 'POST' }),
   disconnectIbkrFlex: () => request<void>('/brokers/ibkr-flex', { method: 'DELETE' }),
-  getIbkrFlexComparisons: () =>
-    request<{ comparisons: FlexComparison[] }>('/brokers/ibkr-flex/comparisons'),
   // The IBKR review of a daily sync. The server reads one Flex report and keeps the data.
   getIbkrFlexSync: () => request<IbkrFlexSyncStatus>('/brokers/ibkr-flex/sync'),
   previewIbkrFlexSync: () =>

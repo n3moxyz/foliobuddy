@@ -20,7 +20,6 @@ import { DeferredStatus } from '@/components/ui/deferred-status';
 import { QueryErrorNotice } from '@/components/ui/QueryErrorNotice';
 import { IBKR_REVIEW } from '@/components/portfolio/brokerAutoSync';
 import { BrokerSyncSummary } from './BrokerSyncSummary';
-import { FlexComparisons } from './FlexComparisons';
 import { FlexSetupGuide, IbkrFlexForm, type Feedback } from './IbkrFlexForm';
 
 /**
@@ -181,7 +180,6 @@ export function IbkrFlexSettings() {
           onRetry={() => void status.refetch()}
         />
       )}
-      {data?.connected && !replacing && <FlexComparisons checkRunning={checkRunning} />}
       {data?.connected && !replacing && <BrokerSyncSummary review={IBKR_REVIEW} />}
       {data?.available && <FlexSetupGuide />}
       {error && (
