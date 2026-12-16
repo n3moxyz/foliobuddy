@@ -80,6 +80,7 @@ jobs:
               npx tsx scripts/verify-ibkr-device.ts
               npx tsx scripts/verify-broker-credentials.ts
               npx tsx scripts/verify-tiger-sync.ts
+              npx tsx scripts/verify-broker-auto-sync.ts
 
           - name: Build frontend
             run: npm run build
