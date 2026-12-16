@@ -9,6 +9,7 @@ const table = vi.hoisted(() => ({
   current: null as ReturnType<typeof brokerCredentialTable> | null,
 }));
 const mocks = vi.hoisted(() => ({
+  autoSync: { deleteAutoSyncs: vi.fn(), markAutoSyncReviewed: vi.fn(), latestAutoSyncs: vi.fn() },
   fetchSnapshot: vi.fn(),
   captureException: vi.fn(),
   syncRuns: vi.fn(),
@@ -29,6 +30,10 @@ vi.mock('../../lib/prisma.js', () => ({
   },
 }));
 vi.mock('../../lib/logger.js', () => ({ logger: mocks.logger }));
+vi.mock('../../services/brokers/autoSyncRecord.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../services/brokers/autoSyncRecord.js')>()),
+  ...mocks.autoSync,
+}));
 vi.mock('../../services/brokers/statementCosts.js', () => ({
   saveStatementCosts: mocks.saveStatementCosts,
   deleteStatementCosts: mocks.deleteStatementCosts,
@@ -224,6 +229,7 @@ describe('status and disconnect', () => {
       where: { userId: ALICE, connector: 'ibkr-flex' },
     });
     expect(mocks.deleteStatementCosts).toHaveBeenCalledWith(ALICE);
+    expect(mocks.autoSync.deleteAutoSyncs).toHaveBeenCalledWith(ALICE, 'ibkr-flex');
     expect(record(await request(app).get(PATH)).body.connected).toBe(false);
   });
 });

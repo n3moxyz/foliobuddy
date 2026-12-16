@@ -2,15 +2,13 @@ import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { logger } from '../../lib/logger.js';
 import { prisma } from '../../lib/prisma.js';
-import { brokerKeyring, type BrokerKeyring } from './credentialCrypto.js';
+import type { BrokerKeyring } from './credentialCrypto.js';
 import {
   IBKR_FLEX,
   fetchStoredIbkrFlexSnapshot,
-  ibkrFlexUserIds,
   whileIbkrFlexConnected,
   type Transaction,
 } from './credentialStore.js';
-import { flexJobQueue, type FlexJobQueue } from './flexJobQueue.js';
 import { ibkrCaptureSnapshot } from './ibkrCodex.js';
 import type { BrokerSnapshot } from './snapshot.js';
 import { saveStatementCosts } from './statementCosts.js';
@@ -35,8 +33,6 @@ export const MAX_COMPARISONS = 30;
 const CANDIDATE_RUNS = 10;
 /** A run is saved a few minutes after its capture. */
 const RUN_SAVE_MARGIN_MS = 3_600_000;
-/** The daily job runs up to a day after the Flex close it compares. */
-const REPORT_DELAY_MS = 24 * 3_600_000;
 
 const captureTimes = z.object({ second: z.object({ capturedAt: z.string().datetime() }) });
 
@@ -215,34 +211,4 @@ export async function listFlexComparisons(userId: string): Promise<StoredCompari
     createdAt: row.createdAt.toISOString(),
     details: row.details as unknown as SnapshotComparison,
   }));
-}
-
-/**
- * Queues one Flex check for each user with a saved token and a recent Codex sync. A user
- * with a check already waiting keeps that one. When the queue is full, waits for it to
- * drain, so no user loses the day's check. Returns how many were queued.
- */
-export async function queueDailyFlexComparisons(
-  keyring: BrokerKeyring | null = brokerKeyring(),
-  queue: FlexJobQueue = flexJobQueue,
-  now = Date.now()
-): Promise<number> {
-  if (!keyring) return 0;
-  let queued = 0;
-  for (const userId of await ibkrFlexUserIds()) {
-    const since = now - REPORT_DELAY_MS - MAX_SYNC_DISTANCE_MS;
-    const recent = await prisma.ibkrSyncRun.findFirst({
-      where: { userId, kind: 'sync', storageLocation: 'IBKR', createdAt: { gte: new Date(since) } },
-      select: { id: true },
-    });
-    if (!recent) continue;
-    const job = () => checkIbkrFlex(userId, keyring);
-    let outcome = queue.enqueue(userId, job);
-    while (outcome === 'full') {
-      await queue.idle();
-      outcome = queue.enqueue(userId, job);
-    }
-    if (outcome === 'queued') queued += 1;
-  }
-  return queued;
 }

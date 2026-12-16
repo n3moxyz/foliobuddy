@@ -7,6 +7,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppError } from '../../middleware/errorHandler.js';
 
 const mocks = vi.hoisted(() => ({
+  autoSync: { deleteAutoSyncs: vi.fn(), markAutoSyncReviewed: vi.fn(), latestAutoSyncs: vi.fn() },
   status: vi.fn(),
   loginStatus: vi.fn(),
   loginStarting: vi.fn(),
@@ -27,6 +28,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../lib/prisma.js', () => ({ prisma: {} }));
 vi.mock('../../lib/logger.js', () => ({ logger: mocks.logger }));
+vi.mock('../../services/brokers/autoSyncRecord.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../services/brokers/autoSyncRecord.js')>()),
+  ...mocks.autoSync,
+}));
 vi.mock('../../services/brokers/credentialStore.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../services/brokers/credentialStore.js')>()),
   tigerCredentialStatus: mocks.status,
@@ -180,6 +185,8 @@ describe('apply', () => {
       .expect(200);
     expect(response.body).toEqual({ applied: true, verified: true, runId: 'run-1' });
     expect(mocks.sync.applyTigerSync).toHaveBeenCalledWith(OWNER, STATE);
+    // A saved review ends the automatic run's waiting review.
+    expect(mocks.autoSync.markAutoSyncReviewed).toHaveBeenCalledWith(OWNER, 'tiger-oauth');
   });
 
   it.each([

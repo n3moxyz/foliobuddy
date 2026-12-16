@@ -8,7 +8,7 @@ import { upsertUsdRates } from './fxRateService.js';
 import { configureKnownUnitTrusts } from './unitTrustNavService.js';
 import { pruneXPosts, xPostCollector } from './news/xCollector.js';
 import { getXNewsSources, isXCollectionConfigured } from './news/xSources.js';
-import { queueDailyFlexComparisons } from './brokers/flexComparison.js';
+import { queueDueBrokerSyncs } from './brokers/autoSyncQueue.js';
 import { brokerKeyring } from './brokers/credentialCrypto.js';
 import type { ProviderName } from './providers/types.js';
 import {
@@ -296,34 +296,39 @@ export function startXPostJobs(): void {
 }
 
 /**
- * IBKR Flex vs Codex comparison (Phase 2 step 3), daily at 12:00 UTC (20:00 SGT). By then
- * IBKR has usually built the previous US day's report, and the Mac's 06:00 SGT Codex sync
- * is 6 or 7 hours before its close. Off when broker connections are off.
+ * The daily automatic broker sync (IBKR Flex and Tiger), hourly at minute 10 UTC. Each tick
+ * queues the users whose local sync hour has come (lib/brokerSyncSchedule.ts). It replaces
+ * the daily Flex vs Codex comparison: a Flex check from Settings still compares. Off when
+ * broker connections are off.
  */
-export const FLEX_COMPARISON_CRON = '0 12 * * *';
+export const BROKER_SYNC_CRON = '10 * * * *';
 
-export function startFlexComparisonJob(): void {
+let brokerSyncTicking = false;
+
+/** One tick. A tick still waiting for a full queue makes the next one skip. For tests. */
+export async function runBrokerSyncTick(now: Date = new Date()): Promise<void> {
+  if (brokerSyncTicking) return;
+  brokerSyncTicking = true;
+  try {
+    const count = await queueDueBrokerSyncs(now);
+    if (count) logger.info('[Broker Sync] Queued automatic syncs', { count });
+  } catch (error) {
+    // The class name only, like every broker log line.
+    logger.error('[Broker Sync] Error', {
+      name: error instanceof Error ? error.name : typeof error,
+    });
+  } finally {
+    brokerSyncTicking = false;
+  }
+}
+
+export function startBrokerSyncJob(): void {
   if (!brokerKeyring()) {
-    logger.info('IBKR Flex comparison job off (BROKER_TOKEN_KEY not set)');
+    logger.info('Automatic broker sync off (BROKER_TOKEN_KEY not set)');
     return;
   }
-  cron.schedule(
-    FLEX_COMPARISON_CRON,
-    async () => {
-      try {
-        logger.info('[Flex Comparison] Queued checks', {
-          count: await queueDailyFlexComparisons(),
-        });
-      } catch (error) {
-        // The class name only, like every broker log line.
-        logger.error('[Flex Comparison] Error', {
-          name: error instanceof Error ? error.name : typeof error,
-        });
-      }
-      // Explicit, so a TZ setting on the server cannot move the job away from the report.
-    },
-    { timezone: 'UTC' }
-  );
+  // Explicit, so a TZ setting on the server cannot move the tick.
+  cron.schedule(BROKER_SYNC_CRON, () => runBrokerSyncTick(), { timezone: 'UTC' });
 }
 
 /**

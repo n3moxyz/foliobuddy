@@ -18,8 +18,21 @@ import {
   deleteFlexComparisons,
   listFlexComparisons,
 } from '../services/brokers/flexComparison.js';
+import {
+  deleteAutoSyncs,
+  latestAutoSyncs,
+  markAutoSyncReviewed,
+  AUTO_SYNC_CONNECTORS,
+} from '../services/brokers/autoSyncRecord.js';
 import { flexJobQueue, tigerJobQueue } from '../services/brokers/flexJobQueue.js';
 import { ibkrFlexCredentialSchema } from '../services/brokers/ibkrFlex.js';
+import {
+  applyIbkrFlexSync,
+  clearIbkrFlexSync,
+  ibkrFlexSyncReading,
+  ibkrFlexSyncStatus,
+  startIbkrFlexSyncPreview,
+} from '../services/brokers/ibkrFlexSync.js';
 import { deleteStatementCosts } from '../services/brokers/statementCosts.js';
 import { tigerClientId } from '../services/brokers/tigerAuth.js';
 import {
@@ -79,6 +92,10 @@ const MESSAGES = {
   tigerSyncBody: 'Send only the preview state of the Tiger sync you reviewed.',
   tigerSyncEmpty: 'This request takes no fields.',
   tigerRestoreBody: 'Send the checkpoint to restore and whether to preview or apply.',
+  ibkrChecking: 'An IBKR check or sync is running. Try again when it finishes.',
+  ibkrReviewCooldown: 'You read IBKR a moment ago. Wait half a minute.',
+  ibkrSyncBody: 'Send only the preview state of the IBKR sync you reviewed.',
+  dismissBody: 'Name the broker connection whose review to dismiss.',
   body: 'FolioBuddy could not read this request.',
   failed: 'Broker connections are unavailable right now. Try again later.',
 } as const;
@@ -169,7 +186,8 @@ router.get(
       connector: IBKR_FLEX,
       connected: status !== null,
       ...status,
-      testing: flexJobQueue.has(req.userId!),
+      // A review read or the automatic sync holds the same queue place. Settings shows checks.
+      testing: flexJobQueue.has(req.userId!) && !ibkrFlexSyncReading(req.userId!),
     });
   })
 );
@@ -179,6 +197,8 @@ router.put(
   handle(async (req, res) => {
     const keyring = requireKeyring();
     const status = await saveIbkrFlexCredential(req.userId!, parseSave(req.body), keyring);
+    // A new token may read another account: a waiting review reads IBKR again.
+    clearIbkrFlexSync(req.userId!);
     res.json({ available: true, connected: true, ...status, testing: false });
   })
 );
@@ -187,10 +207,17 @@ router.delete(
   '/ibkr-flex',
   handle(async (req, res) => {
     requireKeyring();
+    clearIbkrFlexSync(req.userId!);
     await deleteIbkrFlexCredential(req.userId!);
     // A new connection may read another account, so its check starts from nothing. Without
     // statement costs, the IBKR sync goes back to IBKR's live average cost.
-    await Promise.all([deleteFlexComparisons(req.userId!), deleteStatementCosts(req.userId!)]);
+    await Promise.all([
+      deleteFlexComparisons(req.userId!),
+      deleteStatementCosts(req.userId!),
+      deleteAutoSyncs(req.userId!, IBKR_FLEX),
+    ]);
+    // Again: a review read that finished during the disconnect must not stay for an apply.
+    clearIbkrFlexSync(req.userId!);
     res.status(204).end();
   })
 );
@@ -375,6 +402,7 @@ router.delete(
     const { revoked } = await disconnectTiger(req.userId!, keyring);
     // Again: a sync read that finished during the disconnect must not stay for an apply.
     clearTigerSync(req.userId!);
+    await deleteAutoSyncs(req.userId!, TIGER_OAUTH);
     res.json({ revoked });
   })
 );
@@ -447,7 +475,10 @@ router.post(
     requireTigerAdmin(userId);
     const { previewState } = parseBody(tigerApplySchema, req.body, MESSAGES.tigerSyncBody);
     requireNoTigerLogin(userId);
-    res.json(await applyTigerSync(userId, previewState));
+    const saved = await applyTigerSync(userId, previewState);
+    // The owner saved a reviewed read: a waiting automatic review is done.
+    await markAutoSyncReviewed(userId, TIGER_OAUTH);
+    res.json(saved);
   })
 );
 
@@ -476,6 +507,81 @@ router.post(
     requireTiger();
     const { action, runId } = parseBody(tigerRestoreSchema, req.body, MESSAGES.tigerRestoreBody);
     res.json(await restoreTigerSync(req.userId!, runId, action === 'apply'));
+  })
+);
+
+// ---- Automatic sync status and the IBKR review ---------------------------------------------
+
+/** The last automatic run of each connection, and whether one waits for review. */
+router.get(
+  '/sync/status',
+  handle(async (req, res) => {
+    if (!brokerKeyring()) return res.json({ available: false });
+    res.json({ available: true, connectors: await latestAutoSyncs(req.userId!) });
+  })
+);
+
+const dismissSchema = z.object({ connector: z.enum(AUTO_SYNC_CONNECTORS) }).strict();
+
+/** Dismisses a waiting review without saving: the owner keeps the records as they are. */
+router.post(
+  '/sync/dismiss',
+  handle(async (req, res) => {
+    requireKeyring();
+    const userId = req.userId!;
+    const { connector } = parseBody(dismissSchema, req.body, MESSAGES.dismissBody);
+    if (connector === IBKR_FLEX) clearIbkrFlexSync(userId);
+    else clearTigerSync(userId);
+    await markAutoSyncReviewed(userId, connector);
+    res.status(204).end();
+  })
+);
+
+/** The IBKR review a user has waiting: nothing, a Flex read, a preview, or a failure. */
+router.get(
+  '/ibkr-flex/sync',
+  handle(async (req, res) => {
+    requireKeyring();
+    res.json(ibkrFlexSyncStatus(req.userId!));
+  })
+);
+
+/** Queues one Flex read and its preview. Changes no position. Answers 202 with the status. */
+router.post(
+  '/ibkr-flex/sync/preview',
+  handle(async (req, res) => {
+    const keyring = requireKeyring();
+    const userId = req.userId!;
+    parseBody(emptyBodySchema, req.body, MESSAGES.tigerSyncEmpty);
+    if (!(await ibkrFlexCredentialStatus(userId))) throw new AppError(MESSAGES.notSaved, 404);
+    const outcome = startIbkrFlexSyncPreview(userId, keyring);
+    if (outcome === 'full') throw new AppError(MESSAGES.busy, 503);
+    if (outcome === 'busy') throw new AppError(MESSAGES.ibkrChecking, 409);
+    if (outcome === 'cooldown') throw new AppError(MESSAGES.ibkrReviewCooldown, 429);
+    res.status(202).json(ibkrFlexSyncStatus(userId));
+  })
+);
+
+/** Saves the preview the owner reviewed. Makes no IBKR call. */
+router.post(
+  '/ibkr-flex/sync/apply',
+  handle(async (req, res) => {
+    requireKeyring();
+    const userId = req.userId!;
+    const { previewState } = parseBody(tigerApplySchema, req.body, MESSAGES.ibkrSyncBody);
+    const saved = await applyIbkrFlexSync(userId, previewState);
+    await markAutoSyncReviewed(userId, IBKR_FLEX);
+    res.json(saved);
+  })
+);
+
+/** Drops a waiting read or a preview that was not applied. */
+router.delete(
+  '/ibkr-flex/sync',
+  handle(async (req, res) => {
+    requireKeyring();
+    clearIbkrFlexSync(req.userId!);
+    res.status(204).end();
   })
 );
 

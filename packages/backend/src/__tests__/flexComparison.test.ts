@@ -27,7 +27,6 @@ interface Row {
 const db = vi.hoisted(() => ({ runs: [] as Run[], rows: [] as Row[], next: 0 }));
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
-  userIds: vi.fn(),
   failRuns: null as Error | null,
   disconnected: false,
   saveCosts: vi.fn(),
@@ -119,7 +118,6 @@ vi.mock('../services/brokers/statementCosts.js', () => ({ saveStatementCosts: mo
 vi.mock('../services/brokers/credentialStore.js', () => ({
   IBKR_FLEX: 'ibkr-flex',
   fetchStoredIbkrFlexSnapshot: mocks.fetch,
-  ibkrFlexUserIds: mocks.userIds,
   // The real one locks the credential row. Here the "transaction" is the same fake client.
   whileIbkrFlexConnected: vi.fn(
     async (_userId: string, _connectedAt: Date, write: (tx: unknown) => Promise<void>) => {
@@ -131,14 +129,8 @@ vi.mock('../services/brokers/credentialStore.js', () => ({
   ),
 }));
 
-const {
-  MAX_COMPARISONS,
-  checkIbkrFlex,
-  listFlexComparisons,
-  queueDailyFlexComparisons,
-  recordFlexComparison,
-} = await import('../services/brokers/flexComparison.js');
-const { FlexJobQueue } = await import('../services/brokers/flexJobQueue.js');
+const { MAX_COMPARISONS, checkIbkrFlex, listFlexComparisons, recordFlexComparison } =
+  await import('../services/brokers/flexComparison.js');
 
 const ALICE = 'user-alice';
 const BOB = 'user-bob';
@@ -353,46 +345,6 @@ describe('checkIbkrFlex', () => {
       name: 'Error',
     });
     expect(JSON.stringify(mocks.logger.error.mock.calls)).not.toMatch(/TEST|41\.125/);
-  });
-});
-
-describe('queueDailyFlexComparisons', () => {
-  it('queues a check only for users with a recent Codex sync', async () => {
-    const now = CLOSE_SYNC.getTime() + 14 * 3_600_000;
-    db.runs = [run('run-close', CLOSE_SYNC), run('bob-old', TOO_FAR_SYNC, BOB)];
-    mocks.userIds.mockResolvedValue([ALICE, BOB]);
-    mocks.fetch.mockResolvedValue({
-      result: 'ok',
-      snapshot: flexSnapshot(),
-      connectedAt: CONNECTED,
-    });
-    const queue = new FlexJobQueue();
-    await expect(queueDailyFlexComparisons(KEYRING, queue, now)).resolves.toBe(1);
-    expect(queue.has(ALICE)).toBe(true);
-    expect(queue.has(BOB)).toBe(false);
-    await queue.idle();
-    expect(mocks.fetch).toHaveBeenCalledTimes(1);
-    expect(db.rows).toHaveLength(1);
-  });
-
-  it('waits for room when the queue is full, so no user loses the day', async () => {
-    const now = CLOSE_SYNC.getTime() + 14 * 3_600_000;
-    db.runs = [run('run-close', CLOSE_SYNC), run('bob-close', CLOSE_SYNC, BOB)];
-    mocks.userIds.mockResolvedValue([ALICE, BOB]);
-    mocks.fetch.mockResolvedValue({
-      result: 'ok',
-      snapshot: flexSnapshot(),
-      connectedAt: CONNECTED,
-    });
-    const queue = new FlexJobQueue(1);
-    await expect(queueDailyFlexComparisons(KEYRING, queue, now)).resolves.toBe(2);
-    await queue.idle();
-    expect(mocks.fetch.mock.calls.map(([userId]) => userId)).toEqual([ALICE, BOB]);
-  });
-
-  it('does nothing when broker connections are off', async () => {
-    await expect(queueDailyFlexComparisons(null)).resolves.toBe(0);
-    expect(mocks.userIds).not.toHaveBeenCalled();
   });
 });
 

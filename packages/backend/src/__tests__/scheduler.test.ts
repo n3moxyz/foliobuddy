@@ -72,6 +72,8 @@ vi.mock('../services/snapshotService.js', () => ({ snapshotService: mocks.snapsh
 vi.mock('../services/socketService.js', () => ({ socketService: mocks.socketService }));
 vi.mock('../lib/prisma.js', () => ({ prisma: mocks.prisma }));
 vi.mock('../lib/logger.js', () => ({ logger: mocks.logger }));
+const brokerSync = vi.hoisted(() => ({ queue: vi.fn() }));
+vi.mock('../services/brokers/autoSyncQueue.js', () => ({ queueDueBrokerSyncs: brokerSync.queue }));
 
 const {
   startPriceRefreshJob,
@@ -83,6 +85,9 @@ const {
   runSnapshotTick,
   refreshFundManagerNavs,
   startXPostJobs,
+  runBrokerSyncTick,
+  startBrokerSyncJob,
+  BROKER_SYNC_CRON,
 } = await import('../services/scheduler.js');
 
 const SNAPSHOT_USER_SELECT = { id: true, snapshotHour: true, snapshotTimezone: true };
@@ -409,6 +414,56 @@ describe('scheduler', () => {
         'DAILY',
         '2026-08-01'
       );
+    });
+  });
+});
+
+describe('automatic broker sync tick', () => {
+  beforeEach(() => {
+    brokerSync.queue.mockReset();
+    mocks.cronSchedule.mockClear();
+  });
+  afterEach(() => {
+    delete process.env.BROKER_TOKEN_KEY;
+  });
+
+  it('queues the due syncs for the tick time', async () => {
+    const now = new Date('2026-12-16T13:10:00.000Z');
+    brokerSync.queue.mockResolvedValueOnce(2);
+    await runBrokerSyncTick(now);
+    expect(brokerSync.queue).toHaveBeenCalledWith(now);
+    expect(mocks.logger.info).toHaveBeenCalledWith('[Broker Sync] Queued automatic syncs', {
+      count: 2,
+    });
+  });
+
+  it('logs an error by class name only', async () => {
+    brokerSync.queue.mockRejectedValueOnce(new TypeError('fake-account-canary'));
+    await runBrokerSyncTick();
+    expect(mocks.logger.error).toHaveBeenCalledWith('[Broker Sync] Error', { name: 'TypeError' });
+    expect(JSON.stringify(mocks.logger.error.mock.calls)).not.toContain('canary');
+  });
+
+  it('skips a tick while the previous one still waits', async () => {
+    let release!: (count: number) => void;
+    brokerSync.queue.mockReturnValueOnce(new Promise<number>((resolve) => (release = resolve)));
+    const first = runBrokerSyncTick();
+    await runBrokerSyncTick();
+    expect(brokerSync.queue).toHaveBeenCalledTimes(1);
+    release(0);
+    await first;
+  });
+
+  it('schedules hourly in UTC, and stays off without broker connections', () => {
+    const before = mocks.cronSchedule.mock.calls.length;
+    startBrokerSyncJob();
+    expect(mocks.cronSchedule.mock.calls.length).toBe(before);
+    process.env.BROKER_TOKEN_KEY = Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString(
+      'base64'
+    );
+    startBrokerSyncJob();
+    expect(mocks.cronSchedule).toHaveBeenLastCalledWith(BROKER_SYNC_CRON, expect.any(Function), {
+      timezone: 'UTC',
     });
   });
 });
