@@ -1,7 +1,7 @@
 import { FileText } from 'lucide-react';
 import { usePositionCostChanges } from '@/hooks/usePortfolio';
 import { useMoneyFormatter } from '@/hooks/useMoneyFormatter';
-import { flexReportDate } from '@/lib/flexComparison';
+import { flexReportDate } from '@/lib/ibkrFlex';
 import type { PositionCostChange } from '@/lib/types';
 import { formatDateTime, formatNativePrice, priceDecimals } from '@/lib/utils';
 import { QueryErrorNotice } from '@/components/ui/QueryErrorNotice';

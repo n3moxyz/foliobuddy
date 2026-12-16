@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   daysUntil,
   flexExpiry,
+  flexReportDate,
   flexResult,
   normalizeFlexForm,
   validateFlexForm,
@@ -91,5 +92,17 @@ describe('IBKR Flex check results', () => {
     });
     expect(flexResult('something-new')?.tone).toBe('error');
     expect(flexResult(null)).toBeNull();
+  });
+});
+
+describe('Flex report date', () => {
+  it('names the report by its New York date, not the next day in Asia', () => {
+    const newYork = new Intl.DateTimeFormat(undefined, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(new Date('2026-12-01T12:00:00.000Z'));
+    expect(flexReportDate('2026-12-02T04:59:59.000Z')).toBe(newYork);
   });
 });

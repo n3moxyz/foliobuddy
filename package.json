@@ -1,6 +1,6 @@
 {
   "name": "foliobuddy",
-  "version": "1.77.0",
+  "version": "1.77.1",
   "license": "Apache-2.0",
   "private": true,
   "packageManager": "npm@10.8.2",

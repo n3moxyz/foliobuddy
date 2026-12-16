@@ -332,7 +332,7 @@ Each Flex check now compares its report with the Codex sync closest to it in tim
   - Result: `match` (no differences), `explained` (all explained) or `differs`.
 - **Storage** (`BrokerComparison`, migration `20261202150000_broker_comparisons`, one new table): the result and its details, keyed by user, connector, Flex close and Codex run, so a repeat replaces the row. The newest 30 per user stay. Details hold symbols, quantities and cash, so they never reach a log: logs carry the result code or the error class only.
 - **Read:** `GET /api/v1/brokers/ibkr-flex/comparisons` (Clerk only, `no-store`, empty when connections are off). Disconnect deletes the user's comparisons, so a new connection, which may read another account, starts a new check. A comparison is stored only while its own connection's credential row is locked (`FOR KEY SHARE`). So a disconnect during a comparison waits for the write and then deletes it, and a reconnect never inherits it. A run against a local Postgres confirmed both.
-- **Settings:** **Flex vs Codex Check** under the connection. It says where the check stands (the newest reports in a row without an unexplained difference; one report compared twice counts once) and lists each report. A report with differences expands to a table. Quantities and cash follow the global privacy toggle.
+- **Settings (removed in v1.77.1):** **Flex vs Codex Check** under the connection. It says where the check stands (the newest reports in a row without an unexplained difference; one report compared twice counts once) and lists each report. A report with differences expands to a table. Quantities and cash follow the global privacy toggle.
 
 #### Statement costs (built 2026-12-03)
 
@@ -587,7 +587,7 @@ A read with no change is still saved (result `no-change` with a run id), as a ma
 - The Codex path keeps its own stale check, so an older Mac capture cannot overwrite a newer Flex save.
 - The Mac worker runs at 06:00 SGT, 15 hours before the default Flex run. Both can run on the same day without a conflict. The cost: the IBKR rows can move twice a day until Phase 4 step 1.
 
-**The comparison job is retired.** The daily Flex-vs-Codex cron (`queueDailyFlexComparisons`) is gone. **Check Connection** in Settings still compares and saves statement costs. The automatic Flex run and the IBKR review also save statement costs, so the Mac backup keeps current costs.
+**The comparison job is retired.** The daily Flex-vs-Codex cron (`queueDailyFlexComparisons`) is gone. **Check Connection** in Settings still compares and saves statement costs. The automatic Flex run and the IBKR review also save statement costs, so the Mac backup keeps current costs. The **Flex vs Codex Check** section left Settings in v1.77.1, because it still promised a daily comparison. The `/comparisons` route and the `BrokerComparison` table stay, with no screen that reads them.
 
 **Frontend.** **Sync IBKR** and **Sync Tiger** are gone. Each owned IBKR and Tiger broker group shows a muted line with the last daily sync. Tiger adds its reconnect-by date. After the grant runs out, the line says "Reconnect Tiger in Settings". On `needs-review`, a notice on the group opens the review: a fresh preview, then **Save Changes** or **Dismiss**. Sync History with undo moved to Settings, under each connection. Settings → **Broker Sync** sets the hour. The Mac path is now named **IBKR Mac Sync**.
 

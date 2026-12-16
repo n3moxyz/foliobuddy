@@ -135,3 +135,16 @@ export const FLEX_TONE_CLASS: Record<FlexTone, string> = {
   warning: 'text-warning',
   error: 'text-destructive',
 };
+
+// A Flex report closes at 23:59:59 US/Eastern. In Asia that instant is already the next
+// day, so the report's own date must be read in New York.
+const REPORT_DATE = new Intl.DateTimeFormat(undefined, {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'America/New_York',
+});
+
+export function flexReportDate(flexAsOf: string): string {
+  return REPORT_DATE.format(new Date(flexAsOf));
+}

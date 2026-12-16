@@ -56,39 +56,6 @@ export interface IbkrDeviceEnrollment {
   signature: string;
 }
 
-/** How one Flex report compared with the closest Codex sync (Phase 2 step 3). */
-export type FlexComparisonResult = 'match' | 'explained' | 'differs';
-
-export interface FlexHoldingDifference {
-  /** Null for `trades`: trades in a stock that neither read holds. */
-  instrumentId: number | null;
-  symbol: string;
-  currency: string;
-  field: 'quantity' | 'avgCost' | 'identity' | 'trades';
-  flex: number | string | null;
-  codex: number | string | null;
-  /** How much more Flex should hold than Codex, from the trades only one read lists. */
-  tradesBetween: number;
-  explained: boolean;
-}
-
-export interface FlexCashDifference {
-  currency: string;
-  flex: number | null;
-  codex: number | null;
-  explained: boolean;
-}
-
-export interface FlexExecutionDifference {
-  /** The read that lists this trade. The other read lacks it. */
-  onlyIn: 'flex' | 'codex';
-  symbol: string;
-  currency: string;
-  side: 'BUY' | 'SELL';
-  quantity: number;
-  date: string;
-}
-
 /** A note for each change an IBKR sync or restore made to a holding's native average cost. */
 export interface PositionCostChange {
   id: string;
@@ -100,25 +67,6 @@ export interface PositionCostChange {
   /** The statement's close, for `statement`. */
   statementAsOf: string | null;
   createdAt: string;
-}
-
-export interface FlexComparison {
-  id: string;
-  /** The Flex report's close: 23:59:59 US/Eastern on the report date. */
-  flexAsOf: string;
-  codexAsOf: string;
-  result: FlexComparisonResult;
-  createdAt: string;
-  details: {
-    version: 1;
-    tradesBetween: number;
-    compared: { holdings: number; currencies: number; executions: number };
-    /** Complete counts. Each list below holds at most 50 rows. */
-    counts: { holdings: number; cash: number; executions: number; unexplained: number };
-    holdings: FlexHoldingDifference[];
-    cash: FlexCashDifference[];
-    executions: FlexExecutionDifference[];
-  };
 }
 
 /**
