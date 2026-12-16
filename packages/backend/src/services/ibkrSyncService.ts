@@ -22,6 +22,50 @@ import {
   statementCostsFor,
   type StatementCost,
 } from './brokers/statementCosts.js';
+import {
+  EXECUTION_TIME_TOLERANCE_MS,
+  FLEX_NEXT_DAY_MARGIN_MS,
+} from './brokers/snapshotComparison.js';
+import { AppError } from '../middleware/errorHandler.js';
+
+/**
+ * The read is older than what is saved: a newer sync or cash edit, or the same read was
+ * saved and then undone. A caller reads the broker again. The automatic sync records this
+ * as "nothing new", not as a failure.
+ */
+export class StaleBrokerReadError extends AppError {
+  constructor(message: string) {
+    super(message, 409);
+    this.name = 'StaleBrokerReadError';
+  }
+}
+function requireFresh(value: unknown, message: string): asserts value {
+  if (!value) throw new StaleBrokerReadError(message);
+}
+
+/**
+ * How far before a Flex report's close a saved write makes the report stale. IBKR dates a
+ * late Tokyo or Seoul fill on the next trade date, so a report can miss a trade that a Mac
+ * (Codex) sync in the hours before the close already saved. A Flex report never overwrites
+ * such a write. Other sources start their window at the read itself.
+ */
+export function staleMarginMs(snapshot: BrokerSnapshot): number {
+  return snapshot.source === 'ibkr-flex'
+    ? FLEX_NEXT_DAY_MARGIN_MS + EXECUTION_TIME_TOLERANCE_MS
+    : 0;
+}
+
+/** A Flex report's cost is IBKR's statement cost (costBasisPrice) at the report's close. */
+function flexStatement(snapshot: BrokerSnapshot, holding: BrokerSnapshot['holdings'][number]) {
+  if (snapshot.source !== 'ibkr-flex') return null;
+  return {
+    instrumentId: holding.instrumentId,
+    currency: holding.currency,
+    quantity: holding.quantity,
+    avgCostNative: holding.avgCostNative,
+    asOf: new Date(snapshot.asOf),
+  } satisfies StatementCost;
+}
 
 export type IbkrTransaction = Omit<
   typeof prisma,
@@ -256,11 +300,9 @@ function syncPatches(
       `${symbol}: native cost currency is not supported`
     );
     matched.add(row.id);
-    const statement = applicableStatementCost(
-      statements.get(holding.instrumentId),
-      holding,
-      snapshot
-    );
+    const statement =
+      flexStatement(snapshot, holding) ??
+      applicableStatementCost(statements.get(holding.instrumentId), holding, snapshot);
     if (statement) fromStatement.set(row.id, statement);
     patches.push({
       id: row.id,
@@ -481,7 +523,7 @@ export async function reconcileIbkrInTransaction(
   const rows = await rowsFor(tx, userId, location);
   const before = rows.map(checkpoint);
   if (prior) {
-    requireIbkr(
+    requireFresh(
       !prior.restoredAt &&
         (prior.storageLocation ?? IBKR) === location &&
         hash(before) === hash(prior.after),
@@ -502,15 +544,14 @@ export async function reconcileIbkrInTransaction(
       snapshot.storageLocation === location,
       `This snapshot is not from the ${location} account`
     );
-    const startedAt = Date.parse(snapshot.readStartedAt);
+    const startedAt = Date.parse(snapshot.readStartedAt) - staleMarginMs(snapshot);
+    const newer = `A newer ${location} sync or cash edit was saved after this capture started; read ${location} again`;
     for (const row of before) {
       const cashTime = (row.ibkrCash as unknown as IbkrCashSnapshot | null)?.capturedAt;
-      for (const timestamp of [row.ibkrSyncedAt, cashTime])
-        requireIbkr(
-          timestamp == null ||
-            (Number.isFinite(Date.parse(timestamp)) && Date.parse(timestamp) <= startedAt),
-          `A newer ${location} sync or cash edit was saved after this capture started; read ${location} again`
-        );
+      for (const timestamp of [row.ibkrSyncedAt, cashTime]) {
+        requireIbkr(timestamp == null || Number.isFinite(Date.parse(timestamp)), newer);
+        requireFresh(timestamp == null || Date.parse(timestamp) <= startedAt, newer);
+      }
     }
   }
   const cash = snapshot ? brokerCashSnapshot(snapshot) : await manualCash(tx, source);
