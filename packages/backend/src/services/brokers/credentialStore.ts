@@ -314,15 +314,47 @@ export async function tigerConnectionHeld(
   connectedAt: Date,
   accountRef: string
 ): Promise<boolean> {
+  return connectionHeld(tx, TIGER_OAUTH, userId, connectedAt, accountRef);
+}
+
+/**
+ * The same check for the IBKR Flex connection a report was read from. Disconnecting Flex
+ * deletes the row, so a disconnect waits for the write or makes it refuse.
+ */
+export async function ibkrFlexConnectionHeld(
+  tx: Pick<Transaction, '$queryRaw'>,
+  userId: string,
+  connectedAt: Date,
+  accountRef: string
+): Promise<boolean> {
+  return connectionHeld(tx, IBKR_FLEX, userId, connectedAt, accountRef);
+}
+
+async function connectionHeld(
+  tx: Pick<Transaction, '$queryRaw'>,
+  connector: Connector,
+  userId: string,
+  connectedAt: Date,
+  accountRef: string
+): Promise<boolean> {
   const rows = await tx.$queryRaw<{ createdAt: Date; accountIdLast4: string | null }[]>`
     SELECT "createdAt", "accountIdLast4" FROM "BrokerCredential"
-    WHERE "userId" = ${userId} AND "connector" = ${TIGER_OAUTH}
+    WHERE "userId" = ${userId} AND "connector" = ${connector}
     FOR KEY SHARE`;
   return (
     rows.length === 1 &&
     rows[0].createdAt.getTime() === connectedAt.getTime() &&
     rows[0].accountIdLast4 === accountRef
   );
+}
+
+/** The ids of users with a saved Tiger connection. Ids only: no row content. */
+export async function tigerUserIds(): Promise<string[]> {
+  const rows = await prisma.brokerCredential.findMany({
+    where: { connector: TIGER_OAUTH },
+    select: { userId: true },
+  });
+  return rows.map((row) => row.userId);
 }
 
 function tigerStatusOf(row: StatusRow): TigerStatus {
