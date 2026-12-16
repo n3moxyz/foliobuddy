@@ -112,6 +112,16 @@ describe('the IBKR review', () => {
     expect(state.tx.runs[0]).toMatchObject({ storageLocation: 'IBKR' });
   });
 
+  it('tells the caller when the saved review read started', async () => {
+    // The read starts at this time. Its preview is applied later.
+    const readAt = SYNC_NOW.getTime() - 60_000;
+    await preview(() => readAt);
+    const status = ibkrFlexSyncStatus(SYNC_USER);
+    if (status.state !== 'ready') throw new Error('expected a preview');
+    const saved = await applyIbkrFlexSync(SYNC_USER, status.previewState);
+    expect(saved.readAt).toEqual(new Date(readAt));
+  });
+
   it('refuses the save after a disconnect, and writes nothing', async () => {
     await preview();
     const status = ibkrFlexSyncStatus(SYNC_USER);

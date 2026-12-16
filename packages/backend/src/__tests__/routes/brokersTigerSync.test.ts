@@ -64,6 +64,7 @@ const OWNER = 'user-owner';
 const GUEST = 'user-guest';
 const PATH = '/api/v1/brokers/tiger';
 const STATE = 'a'.repeat(64);
+const READ_AT = new Date('2026-12-15T13:00:00.000Z');
 
 const app = express();
 app.use(express.json());
@@ -90,7 +91,12 @@ beforeEach(() => {
   mocks.sync.tigerSyncStatus.mockReturnValue({ state: 'reading' });
   mocks.sync.startTigerSyncPreview.mockReturnValue('queued');
   mocks.sync.tigerCashPosition.mockResolvedValue({ id: 'cash-1' });
-  mocks.sync.applyTigerSync.mockResolvedValue({ applied: true, verified: true, runId: 'run-1' });
+  mocks.sync.applyTigerSync.mockResolvedValue({
+    applied: true,
+    verified: true,
+    runId: 'run-1',
+    readAt: READ_AT,
+  });
   mocks.sync.restoreTigerSync.mockResolvedValue({ applied: false, runId: 'run-1', review: [] });
   mocks.sync.tigerSyncRuns.mockResolvedValue([{ id: 'run-1', kind: 'sync' }]);
   mocks.disconnect.mockResolvedValue({ deleted: true, revoked: true });
@@ -185,8 +191,8 @@ describe('apply', () => {
       .expect(200);
     expect(response.body).toEqual({ applied: true, verified: true, runId: 'run-1' });
     expect(mocks.sync.applyTigerSync).toHaveBeenCalledWith(OWNER, STATE);
-    // A saved review ends the automatic run's waiting review.
-    expect(mocks.autoSync.markAutoSyncReviewed).toHaveBeenCalledWith(OWNER, 'tiger-oauth');
+    // A saved review ends the automatic reviews of runs that started before its read.
+    expect(mocks.autoSync.markAutoSyncReviewed).toHaveBeenCalledWith(OWNER, 'tiger-oauth', READ_AT);
   });
 
   it.each([

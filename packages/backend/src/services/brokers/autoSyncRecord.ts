@@ -171,13 +171,24 @@ export async function latestAutoSyncs(
   };
 }
 
-/** Marks the waiting review as done: the owner saved a sync or dismissed the notice. */
+/**
+ * Marks waiting reviews as done. A dismiss passes no time and ends every waiting review. A
+ * saved review passes when its read started: it ends only the reviews of runs that started
+ * at or before that read, because a later run may have read newer broker data.
+ */
 export async function markAutoSyncReviewed(
   userId: string,
-  connector: AutoSyncConnector
+  connector: AutoSyncConnector,
+  readAt?: Date
 ): Promise<void> {
   await prisma.brokerAutoSync.updateMany({
-    where: { userId, connector, result: 'needs-review', reviewedAt: null },
+    where: {
+      userId,
+      connector,
+      result: 'needs-review',
+      reviewedAt: null,
+      ...(readAt && { startedAt: { lte: readAt } }),
+    },
     data: { reviewedAt: new Date() },
   });
 }

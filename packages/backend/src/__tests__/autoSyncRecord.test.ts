@@ -151,6 +151,21 @@ describe('review and cleanup', () => {
     });
   });
 
+  it('a saved review ends only the reviews of runs that started at or before its read', async () => {
+    const readAt = new Date('2026-12-15T14:00:00.000Z');
+    await markAutoSyncReviewed(USER, 'ibkr-flex', readAt);
+    expect(db.updateMany).toHaveBeenCalledWith({
+      where: {
+        userId: USER,
+        connector: 'ibkr-flex',
+        result: 'needs-review',
+        reviewedAt: null,
+        startedAt: { lte: readAt },
+      },
+      data: { reviewedAt: expect.any(Date) },
+    });
+  });
+
   it('deletes one connector’s records on disconnect', async () => {
     await deleteAutoSyncs(USER, 'ibkr-flex');
     expect(db.deleteMany).toHaveBeenCalledWith({ where: { userId: USER, connector: 'ibkr-flex' } });

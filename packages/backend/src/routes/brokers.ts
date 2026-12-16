@@ -475,9 +475,9 @@ router.post(
     requireTigerAdmin(userId);
     const { previewState } = parseBody(tigerApplySchema, req.body, MESSAGES.tigerSyncBody);
     requireNoTigerLogin(userId);
-    const saved = await applyTigerSync(userId, previewState);
-    // The owner saved a reviewed read: a waiting automatic review is done.
-    await markAutoSyncReviewed(userId, TIGER_OAUTH);
+    const { readAt, ...saved } = await applyTigerSync(userId, previewState);
+    // The owner saved a reviewed read: the automatic reviews it covers are done.
+    await markAutoSyncReviewed(userId, TIGER_OAUTH, readAt);
     res.json(saved);
   })
 );
@@ -569,8 +569,8 @@ router.post(
     requireKeyring();
     const userId = req.userId!;
     const { previewState } = parseBody(tigerApplySchema, req.body, MESSAGES.ibkrSyncBody);
-    const saved = await applyIbkrFlexSync(userId, previewState);
-    await markAutoSyncReviewed(userId, IBKR_FLEX);
+    const { readAt, ...saved } = await applyIbkrFlexSync(userId, previewState);
+    await markAutoSyncReviewed(userId, IBKR_FLEX, readAt);
     res.json(saved);
   })
 );

@@ -45,6 +45,7 @@ const { errorHandler } = await import('../../middleware/errorHandler.js');
 
 const ALICE = 'user-alice';
 const STATE = 'b'.repeat(64);
+const READ_AT = new Date('2026-12-15T13:00:00.000Z');
 const app = express();
 app.use(express.json());
 app.use((req, _res, next) => {
@@ -63,7 +64,12 @@ beforeEach(() => {
   mocks.record.latestAutoSyncs.mockResolvedValue({ 'ibkr-flex': null, 'tiger-oauth': null });
   mocks.flex.ibkrFlexSyncStatus.mockReturnValue({ state: 'reading' });
   mocks.flex.startIbkrFlexSyncPreview.mockReturnValue('queued');
-  mocks.flex.applyIbkrFlexSync.mockResolvedValue({ applied: true, verified: true, runId: 'run-9' });
+  mocks.flex.applyIbkrFlexSync.mockResolvedValue({
+    applied: true,
+    verified: true,
+    runId: 'run-9',
+    readAt: READ_AT,
+  });
 });
 afterAll(() => {
   delete process.env.BROKER_TOKEN_KEY;
@@ -141,9 +147,10 @@ describe('the IBKR review', () => {
       .post(`${BASE}/ibkr-flex/sync/apply`)
       .send({ previewState: STATE })
       .expect(200);
+    // The read time ends only the reviews it covers, and stays out of the reply.
     expect(response.body).toEqual({ applied: true, verified: true, runId: 'run-9' });
     expect(mocks.flex.applyIbkrFlexSync).toHaveBeenCalledWith(ALICE, STATE);
-    expect(mocks.record.markAutoSyncReviewed).toHaveBeenCalledWith(ALICE, 'ibkr-flex');
+    expect(mocks.record.markAutoSyncReviewed).toHaveBeenCalledWith(ALICE, 'ibkr-flex', READ_AT);
   });
 
   it('keeps the review waiting when the save is refused', async () => {
