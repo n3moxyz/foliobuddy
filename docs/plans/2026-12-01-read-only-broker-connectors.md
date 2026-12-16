@@ -538,19 +538,30 @@ Decision C, for IBKR Flex (Phase 2 step 4) and Tiger. Branch `claude/broker-auto
 
 Migration `20261216090000_broker_auto_sync` only adds a nullable column and a table, so it is safe to deploy before the code.
 
-**The routine boundary.** A run saves only when every changed holding row:
+**The routine boundary** (`autoSyncPolicy.ts`, review fixes 2026-12-16). A run saves only when the owner's rows at the location still equal the `after` checkpoint of that location's newest `IbkrSyncRun`, that run is not undone, and every changed holding row:
 
 - was linked to its broker contract by an earlier sync, and keeps that contract.
 - stays open (a quantity above zero stays above zero).
-- changes its quantity by exactly the net of the broker's own trades in that stock since the row's last sync (within 1e-6 shares). The trade list must start at or before that sync. For Flex, trades from up to 5 hours 2 minutes before the last sync also count, because the report can date a late Asian fill after its close.
+- has no "Held for Others" row for the same asset at the same location, when its quantity changes.
+- changes its quantity by exactly the net of the broker's own trades in that stock since the row's last sync (within 1e-6 shares). The trade list must start at or before that sync.
+- keeps its average cost within 10% (`COST_JUMP_LIMIT`) when it has no trade since its last sync, and never moves it to zero.
+
+The wider Flex window: for a row in JPY, KRW, TWD or SGD, a Flex run also counts trades from up to 5 hours 2 minutes before the last sync. Those venues open before midnight US/Eastern, and IBKR dates their fills on the next trade date, so the earlier report left them out. For USD, NOK and GBP the earlier report already held every fill in that window, so the window would count them twice. The snapshot does not carry the Flex trade date, so the rule goes by currency (`NEXT_TRADE_DATE_CURRENCIES`). Taipei and Singapore open before midnight US/Eastern too, so they join Tokyo and Seoul.
 
 Average cost and the cash balances on such rows are routine, because the reconcile takes them straight from the broker. The preview must also hold exactly one cash row. Anything else saves nothing and records `needs-review` with a fixed reason:
 
+- `edited`: the newest run at the location was undone, or the rows changed after it. Any change to a checkpoint field counts, including notes and position history, and so do added and removed rows. The run decides again inside the save's `Serializable` transaction, after the connection check, so an edit, an undo or a new custody row that lands after the first decision stops the save.
 - `refused`: the reconcile refused the read. That covers a broker holding with no matching row, an unlinked row the broker lacks, a missing or ambiguous cash row, an unsupported row or currency, and a missing holding without its sale evidence.
-- `new-link`: a first-time link.
+- `new-link`: a first-time link, or no run exists at the location yet. The first save at a broker is always the owner's review.
 - `closes`: a holding would close.
+- `custody`: a quantity change on an asset that also has a "Held for Others" row at the location, of any storage type. The broker total may include the shares held for others.
 - `unexplained-quantity`: a split, shares moved between accounts, or a trade list that does not reach the last sync.
-- `unverified`: the save went through, but the second read did not match. The run id is kept, so Settings can undo it.
+- `cost-jump`: the cost bound above.
+- `unverified`: the save went through, but the second read did not match, or the second read failed. The run id is kept, so Settings can undo it.
+
+An `edited` notice comes back each day until the owner saves one review, because the rows still differ from the newest run. Dismiss does not clear the cause. A hand-entered IBKR cash balance is a run of its own (`kind: 'cash'`), so the next newer report replaces it, as the Mac sync did.
+
+A saved review ends only the notices of runs that started at or before its read started (`markAutoSyncReviewed` with the session's `readAt`). A later run may have read newer data, so its notice stays. Dismiss ends every waiting notice.
 
 A read with no change is still saved (result `no-change` with a run id), as a manual "Save Check" was. That keeps the sync time and the converted cash current. A stale report (`StaleBrokerReadError`) or a report that is already saved is `no-change` with reason `stale` or `already-saved`, not an error.
 
@@ -583,14 +594,18 @@ A read with no change is still saved (result `no-change` with a run id), as a ma
 **Not verified.**
 
 - No automatic run has read a real IBKR or Tiger account. No production run exists yet.
-- `scripts/verify-broker-auto-sync.ts` (claim race, record, one routine save and one `needs-review` against real Postgres) runs in CI only. This Mac has no Postgres.
+- `scripts/verify-broker-auto-sync.ts` (claim race, record, review scoping, the decision facts for no run, an owner edit, custody and an undo, one routine save and one `needs-review` against real Postgres) runs in CI only. This Mac has no Postgres.
 - The Portfolio status line and the review dialog were checked in unit tests only. The demo and the sandbox hold no broker connection.
 - Tiger's refresh lifetime (15 days) is still unconfirmed. A daily read may not extend it. The reconnect-by date is the one Tiger reported at connect time.
 
-**Open.**
+**Known limits (not fixed).**
 
-- A run cut off by a restart records `interrupted` and does not retry that day, because its claim exists.
-- The daily `no-change` saves fill the IBKR checkpoint list (10 shown). Undo then reaches back about 10 days.
+- A run cut off by a restart records `interrupted` and does not retry that day, because its claim exists. A crash after the save and before the record also shows `failed` (`interrupted`), though Sync History lists the saved run.
+- Undo works on the newest run only, so the daily `no-change` runs must be undone first before an older run can be undone. Sync History lists 10 runs, about 10 days.
+- On a token replacement, the IBKR Flex account check compares only the last 4 characters of the account id.
+- Tiger lists whole orders, not single fills. A partial fill that spans a sync gives `unexplained-quantity`, so it needs a review.
+- A Flex cost skips the 0.1% rule that the Mac path applies to statement costs. When Mac and Flex runs alternate, a cost can flip between the two values each day. The cost bound stops a flip above 10%.
+- A custom hour before 12:00 UTC reads the previous day's report, because IBKR builds the new one at about 12:00 UTC.
 - `components/portfolio/ibkrDirectSync.ts` (the Mac on-demand sync) has no button now. It stays for the backup, with its tests.
 
 ### Phase 4: demote the Codex path to a manual backup
