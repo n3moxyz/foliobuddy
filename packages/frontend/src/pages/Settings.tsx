@@ -19,6 +19,7 @@ import {
 import { Separator } from '@/components/ui/separator';
 import { BrandMark } from '@/components/layout/BrandMark';
 import { SnapshotScheduleSection } from '@/components/settings/SnapshotScheduleSection';
+import { BrokerSyncScheduleSection } from '@/components/settings/BrokerSyncScheduleSection';
 import { IbkrDeviceSettings } from '@/components/settings/IbkrDeviceSettings';
 import { IbkrFlexSettings } from '@/components/settings/IbkrFlexSettings';
 import { TigerSettings } from '@/components/settings/TigerSettings';
@@ -207,6 +208,10 @@ export default function Settings() {
       <Separator />
 
       <IbkrDeviceSettings />
+
+      <Separator />
+
+      <BrokerSyncScheduleSection />
 
       <Separator />
 

@@ -9,10 +9,25 @@ function changedFields(
   preferences: UserPreferences,
   updates: UpdateUserPreferencesData
 ): Partial<UserPreferences> {
-  return Object.fromEntries(
-    Object.keys(updates).map((key) => [key, preferences[key as keyof UserPreferences]])
+  // The default broker sync hour is derived from the timezone: it changes with it.
+  const keys = Object.keys(updates).flatMap((key) =>
+    key === 'snapshotTimezone' && preferences.brokerSyncDefaultHour !== undefined
+      ? [key, 'brokerSyncDefaultHour']
+      : [key]
   );
+  return Object.fromEntries(keys.map((key) => [key, preferences[key as keyof UserPreferences]]));
 }
+
+/** The toast texts of one Settings control that saves a preference. */
+export interface PreferenceFeedback {
+  saved: string;
+  failed: string;
+}
+
+const SNAPSHOT_FEEDBACK: PreferenceFeedback = {
+  saved: 'Snapshot schedule saved',
+  failed: "Couldn't save snapshot schedule",
+};
 
 /** The signed-in user's server-backed app preferences. */
 export function useUserPreferences() {
@@ -30,11 +45,11 @@ export function useUserPreferences() {
  * The global MutationCache.onError toast still fires on failure; success
  * gets its own confirmation here because a silent save is easy to miss.
  */
-export function useUpdateUserPreferences() {
+export function useUpdateUserPreferences(feedback: PreferenceFeedback = SNAPSHOT_FEEDBACK) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { failureTitle: "Couldn't save snapshot schedule" },
+    meta: { failureTitle: feedback.failed },
     mutationFn: (data: UpdateUserPreferencesData) => api.updateUserPreferences(data),
     onMutate: async (data) => {
       await queryClient.cancelQueries({ queryKey: USER_PREFERENCES_QUERY_KEY });
@@ -60,7 +75,7 @@ export function useUpdateUserPreferences() {
       queryClient.setQueryData<UserPreferences>(USER_PREFERENCES_QUERY_KEY, (current) =>
         current ? { ...current, ...changedFields(saved, data) } : saved
       );
-      toast.success('Snapshot schedule saved');
+      toast.success(feedback.saved);
     },
   });
 }
