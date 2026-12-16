@@ -51,11 +51,12 @@ export function IbkrDeviceSettings() {
     }
   }
   return (
-    <section aria-label="IBKR Daily Sync" className="space-y-3">
+    <section aria-label="IBKR Mac Sync" className="space-y-3">
       <div>
-        <h2 className="text-base font-semibold">IBKR Daily Sync</h2>
+        <h2 className="text-base font-semibold">IBKR Mac Sync</h2>
         <p className="text-sm text-muted-foreground">
-          Manage Macs allowed to sync your IBKR positions in FolioBuddy.
+          Manage Macs allowed to sync your IBKR positions in FolioBuddy. The daily IBKR Flex sync
+          does this without a Mac. Keep a Mac only as a backup.
         </p>
       </div>
       {devices.isPending ? (

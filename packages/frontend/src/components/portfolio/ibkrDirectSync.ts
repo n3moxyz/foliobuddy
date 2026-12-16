@@ -339,14 +339,14 @@ export async function syncIbkrOnDemand(id: string) {
       } catch (error) {
         assertAuthSession(session);
         if (error instanceof ApiError && error.status < 500 && error.status !== 429)
-          throw new Error('FolioBuddy could not check the sync. Check IBKR Daily Sync.');
+          throw new Error('FolioBuddy could not check the sync. Check IBKR Mac Sync.');
         // The Mac can finish independently while the phone reconnects.
       }
       if (Date.now() >= deadline && (request.status === 'queued' || request.status === 'running'))
-        throw new Error('FolioBuddy could not confirm the result. Check IBKR Daily Sync.');
+        throw new Error('FolioBuddy could not confirm the result. Check IBKR Mac Sync.');
     }
     if (request.status !== 'verified' || !request.capturedAt)
-      throw new Error(request.error ?? 'Check IBKR Daily Sync for the result.');
+      throw new Error(request.error ?? 'Check IBKR Mac Sync for the result.');
     const result: DirectSyncState = {
       phase: 'done',
       deviceName: request.deviceName,
@@ -361,7 +361,7 @@ export async function syncIbkrOnDemand(id: string) {
       {
         phase: 'error',
         deviceName,
-        error: error instanceof Error ? error.message : 'Check IBKR Daily Sync.',
+        error: error instanceof Error ? error.message : 'Check IBKR Mac Sync.',
       },
       session
     );

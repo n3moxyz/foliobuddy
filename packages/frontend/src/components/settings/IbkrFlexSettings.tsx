@@ -8,6 +8,7 @@ import { failureDescription } from '@/lib/mutationFeedback';
 import {
   FLEX_CHECK_POLL_MS,
   FLEX_TONE_CLASS,
+  IBKR_FLEX_QUERY_KEY,
   flexExpiry,
   flexResult,
   type FlexFormValues,
@@ -17,14 +18,15 @@ import { formatDateTime } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { DeferredStatus } from '@/components/ui/deferred-status';
 import { QueryErrorNotice } from '@/components/ui/QueryErrorNotice';
+import { IBKR_REVIEW } from '@/components/portfolio/brokerAutoSync';
+import { BrokerSyncSummary } from './BrokerSyncSummary';
 import { FlexComparisons } from './FlexComparisons';
 import { FlexSetupGuide, IbkrFlexForm, type Feedback } from './IbkrFlexForm';
 
-export const IBKR_FLEX_QUERY_KEY = ['brokers', 'ibkr-flex'] as const;
-
 /**
  * Settings → IBKR Flex Connection. Saves a read-only Flex token on the server, checks it
- * and disconnects it. Nothing here changes the portfolio yet (Phase 2 step 3 previews).
+ * and disconnects it. The daily broker sync reads IBKR through this token. Its last result
+ * and the saved syncs show under the connection.
  */
 export function IbkrFlexSettings() {
   const client = useQueryClient();
@@ -127,7 +129,9 @@ export function IbkrFlexSettings() {
         </h2>
         <p className="text-sm text-muted-foreground">
           Connect a read-only IBKR Flex token, so FolioBuddy can read your IBKR account without a
-          Mac. For now FolioBuddy only checks the connection. It does not change your portfolio.
+          Mac. FolioBuddy then syncs IBKR once a day. It saves routine changes to your IBKR shares,
+          average costs and cash by itself. Anything else waits for your review on the IBKR group in
+          Portfolio.
         </p>
       </div>
       {status.isPending ? (
@@ -178,6 +182,7 @@ export function IbkrFlexSettings() {
         />
       )}
       {data?.connected && !replacing && <FlexComparisons checkRunning={checkRunning} />}
+      {data?.connected && !replacing && <BrokerSyncSummary review={IBKR_REVIEW} />}
       {data?.available && <FlexSetupGuide />}
       {error && (
         <div role="alert" className="space-y-1 text-sm text-destructive">

@@ -107,7 +107,7 @@ function BackgroundConnection({ cashPositionId }: { cashPositionId: string }) {
     <section aria-labelledby={headingId} className="space-y-3 border-t pt-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h4 id={headingId} className="text-sm font-medium">
-          Daily Sync
+          Mac Sync (Backup)
         </h4>
         <span className="text-xs text-muted-foreground">6:00am · Singapore</span>
       </div>

@@ -10,6 +10,8 @@ import { Button } from '@/components/ui/button';
 import { DeferredStatus } from '@/components/ui/deferred-status';
 import { QueryErrorNotice } from '@/components/ui/QueryErrorNotice';
 import type { Feedback } from './IbkrFlexForm';
+import { TIGER_REVIEW } from '@/components/portfolio/brokerAutoSync';
+import { BrokerSyncSummary } from './BrokerSyncSummary';
 import { TigerAccountPanel } from './TigerAccountPanel';
 import { ConnectedTiger, TigerLoginPanel } from './TigerPanels';
 
@@ -22,7 +24,8 @@ const NOT_REVOKED =
 /**
  * Settings → Tiger Connection. The owner approves read-only access on Tiger's site (a device
  * login), and the server keeps the encrypted refresh token. No token passes through the
- * browser. Nothing here changes the portfolio: Sync Tiger in Portfolio does, after a review.
+ * browser. The daily broker sync reads Tiger through this connection. Its last result and
+ * the saved syncs show under the connection.
  * The server limits connecting to the owner for now (`canConnect`).
  */
 export function TigerSettings() {
@@ -134,9 +137,9 @@ export function TigerSettings() {
         </h2>
         <p className="text-sm text-muted-foreground">
           Give FolioBuddy read-only access to your Tiger Brokers account. You approve it on
-          Tiger&rsquo;s site, and FolioBuddy never sees your Tiger password. Connecting changes
-          nothing in your portfolio. To update your Tiger holdings, use Sync Tiger on the Tiger
-          group in Portfolio.
+          Tiger&rsquo;s site, and FolioBuddy never sees your Tiger password. FolioBuddy then syncs
+          Tiger once a day. It saves routine changes to your Tiger shares, average costs and cash by
+          itself. Anything else waits for your review on the Tiger group in Portfolio.
         </p>
       </div>
       {status.isPending ? (
@@ -182,6 +185,9 @@ export function TigerSettings() {
         <Button size="sm" disabled={start.isPending} onClick={() => void startLogin()}>
           {start.isPending ? 'Starting…' : 'Connect Tiger'}
         </Button>
+      )}
+      {data?.connected && data.canConnect !== false && (!login || login.state === 'failed') && (
+        <BrokerSyncSummary review={TIGER_REVIEW} />
       )}
       {login?.state === 'failed' && !start.isPending && (
         <p role="alert" className="text-sm text-destructive">

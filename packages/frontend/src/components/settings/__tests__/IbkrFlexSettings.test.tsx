@@ -16,6 +16,8 @@ vi.mock('@/lib/api', () => ({
     testIbkrFlex: vi.fn(),
     disconnectIbkrFlex: vi.fn(),
     getIbkrFlexComparisons: vi.fn(),
+    getAutoSyncStatus: vi.fn(),
+    getIbkrRuns: vi.fn(),
   },
 }));
 
@@ -74,6 +76,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.getIbkrFlexStatus).mockResolvedValue(NOT_CONNECTED);
   vi.mocked(api.getIbkrFlexComparisons).mockResolvedValue({ comparisons: [] });
+  vi.mocked(api.getAutoSyncStatus).mockResolvedValue({ available: false });
+  vi.mocked(api.getIbkrRuns).mockResolvedValue([]);
 });
 
 describe('IBKR Flex connection settings', () => {
@@ -296,5 +300,33 @@ describe('IBKR Flex connection settings', () => {
     mount();
     expect(await screen.findByRole('alert')).toHaveTextContent(/IBKR Flex connection/);
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+
+  it('shows the last daily sync and the sync history with undo under the connection', async () => {
+    vi.mocked(api.getIbkrFlexStatus).mockResolvedValue(connected());
+    vi.mocked(api.getAutoSyncStatus).mockResolvedValue({
+      available: true,
+      connectors: {
+        'ibkr-flex': {
+          result: 'needs-review',
+          reason: 'new-link',
+          at: '2026-12-15T13:10:00.000Z',
+          runId: null,
+          needsReview: true,
+        },
+        'tiger-oauth': null,
+      },
+    });
+    vi.mocked(api.getIbkrRuns).mockResolvedValue([
+      { id: 'run-2', kind: 'sync', createdAt: '2026-12-14T13:10:00.000Z', restoredAt: null },
+      { id: 'run-1', kind: 'cash', createdAt: '2026-12-13T13:10:00.000Z', restoredAt: null },
+    ]);
+    mount();
+    expect(await screen.findByText(/^Daily sync needs review · /)).toBeInTheDocument();
+    expect(
+      screen.getByText('Review the changes on the IBKR group in Portfolio.')
+    ).toBeInTheDocument();
+    expect(await screen.findAllByRole('button', { name: 'Undo…' })).toHaveLength(2);
+    expect(screen.getByText(/Cash edit/)).toBeInTheDocument();
   });
 });

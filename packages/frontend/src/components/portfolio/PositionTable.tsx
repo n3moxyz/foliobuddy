@@ -27,8 +27,8 @@ import {
 import { useCancelPositionHistory, usePositionHistory } from '@/hooks/usePortfolio';
 import { PositionForm } from './PositionForm';
 import { IbkrCashPanel } from './IbkrCashPanel';
-import { IbkrSyncButton } from './IbkrSyncButton';
-import { TigerSyncButton } from './TigerSyncButton';
+import { BrokerSyncStatus } from './BrokerSyncStatus';
+import { IBKR_REVIEW, TIGER_REVIEW } from './brokerAutoSync';
 import { TigerCashSummary } from './TigerCashSummary';
 import { brokerCashName, isOwnedTigerPosition } from './tigerSync';
 import { PositionCostChanges } from './PositionCostChanges';
@@ -92,9 +92,9 @@ interface BrokerGroup extends BrokerGroupMeta {
 
 interface PositionTableProps {
   positions: Position[];
-  /** One owned account anchor shares the browser's Codex chat across IBKR entry points. */
+  /** The owned IBKR cash record, from the whole portfolio. The IBKR review compares against it. */
   ibkrSyncAnchor?: Position;
-  /** The owned Tiger cash record, from the whole portfolio. Sync Tiger compares against it. */
+  /** The owned Tiger cash record, from the whole portfolio. The Tiger review compares against it. */
   tigerSyncAnchor?: Position;
   currency?: 'USD' | 'SGD';
   fxRate?: number;
@@ -880,20 +880,16 @@ export function PositionTable({
     total: number
   ) => {
     const isCompactMobile = mobileVariant === 'compact';
-    const syncPosition =
-      groupBy === 'broker' &&
-      sectionPositions.length > 0 &&
-      sectionPositions.every(isOwnedIbkrPosition)
-        ? ibkrSyncAnchor && isIbkrCashPosition(ibkrSyncAnchor)
-          ? ibkrSyncAnchor
-          : null
+    // The daily sync status: on a broker group that holds only the owner's IBKR or Tiger records.
+    const brokerGroup = (owned: (position: Position) => boolean) =>
+      groupBy === 'broker' && sectionPositions.length > 0 && sectionPositions.every(owned);
+    const syncReview = brokerGroup(isOwnedIbkrPosition)
+      ? IBKR_REVIEW
+      : brokerGroup(isOwnedTigerPosition)
+        ? TIGER_REVIEW
         : null;
-    // Sync Tiger: on a broker group that holds only the owner's Tiger records.
-    const tigerGroup =
-      groupBy === 'broker' &&
-      sectionPositions.length > 0 &&
-      sectionPositions.every(isOwnedTigerPosition);
-    const hasSync = !!syncPosition || tigerGroup;
+    const syncCash = syncReview === IBKR_REVIEW ? ibkrSyncAnchor : tigerSyncAnchor;
+    const hasSync = !!syncReview;
     const groupPnL = calculatePositionGroupPnL(sectionPositions);
     const formattedGroupPnL =
       groupPnL.pnlUsd === null
@@ -916,7 +912,6 @@ export function PositionTable({
             type="button"
             className={cn(
               'group flex min-w-0 flex-1 cursor-pointer select-none items-center gap-2 text-left',
-              hasSync && 'basis-full sm:basis-auto',
               'min-h-11'
             )}
           >
@@ -944,14 +939,9 @@ export function PositionTable({
           </button>
         </CollapsibleTrigger>
         {!isCompactMobile && <HelpTooltip label={label} content={helpContent} />}
-        {syncPosition && (
-          <div className="ml-auto pb-1 sm:pb-0">
-            <IbkrSyncButton position={syncPosition} />
-          </div>
-        )}
-        {tigerGroup && (
-          <div className="ml-auto pb-1 empty:hidden sm:pb-0">
-            <TigerSyncButton cashPosition={tigerSyncAnchor} />
+        {syncReview && (
+          <div className="basis-full pb-1 pl-5 empty:hidden">
+            <BrokerSyncStatus review={syncReview} cashPosition={syncCash} />
           </div>
         )}
       </div>

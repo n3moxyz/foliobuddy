@@ -8,6 +8,9 @@ const DAY_MS = 86_400_000;
 
 /** Settings polls the status while a check runs. One Flex fetch takes up to about 75 s. */
 export const FLEX_CHECK_POLL_MS = 2_000;
+
+/** The IBKR Flex connection status. Settings and the IBKR broker group share it. */
+export const IBKR_FLEX_QUERY_KEY = ['brokers', 'ibkr-flex'] as const;
 /** Settings warns this many days before the token expires. */
 export const FLEX_EXPIRY_WARNING_DAYS = 14;
 

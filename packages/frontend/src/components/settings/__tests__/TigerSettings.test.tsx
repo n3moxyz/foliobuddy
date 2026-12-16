@@ -21,6 +21,8 @@ vi.mock('@/lib/api', () => ({
     cancelTigerLogin: vi.fn(),
     testTiger: vi.fn(),
     disconnectTiger: vi.fn(),
+    getAutoSyncStatus: vi.fn(),
+    getTigerSyncRuns: vi.fn(),
   },
 }));
 
@@ -74,6 +76,8 @@ function mount() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(api.getAutoSyncStatus).mockResolvedValue({ available: false });
+  vi.mocked(api.getTigerSyncRuns).mockResolvedValue({ runs: [] });
   vi.mocked(api.getTigerStatus).mockResolvedValue(NOT_CONNECTED);
 });
 
@@ -308,5 +312,39 @@ describe('Tiger connection settings', () => {
       await screen.findByText(/open Authorized Applications and remove FolioBuddy/)
     ).toBeInTheDocument();
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('shows the Tiger sync history, and a reconnect when the daily sync could not read Tiger', async () => {
+    vi.mocked(api.getTigerStatus).mockResolvedValue(connected());
+    vi.mocked(api.getAutoSyncStatus).mockResolvedValue({
+      available: true,
+      connectors: {
+        'ibkr-flex': null,
+        'tiger-oauth': {
+          result: 'reconnect',
+          reason: 'token-expired',
+          at: '2026-12-15T13:10:00.000Z',
+          runId: null,
+          needsReview: false,
+        },
+      },
+    });
+    vi.mocked(api.getTigerSyncRuns).mockResolvedValue({
+      runs: [
+        { id: 'run-1', kind: 'sync', createdAt: '2026-12-14T13:10:00.000Z', restoredAt: null },
+      ],
+    });
+    mount();
+    expect(await screen.findByText('Reconnect Tiger in Settings')).toHaveClass('text-warning');
+    expect(await screen.findByRole('button', { name: 'Undo…' })).toBeInTheDocument();
+    expect(screen.queryByText(/Sync Tiger/)).not.toBeInTheDocument();
+  });
+
+  it('shows no sync history to a user who may not sync Tiger', async () => {
+    vi.mocked(api.getTigerStatus).mockResolvedValue(connected({ canConnect: false }));
+    mount();
+    expect(await screen.findByText(/ending/)).toBeInTheDocument();
+    expect(screen.queryByText('Sync History')).not.toBeInTheDocument();
+    expect(api.getTigerSyncRuns).not.toHaveBeenCalled();
   });
 });

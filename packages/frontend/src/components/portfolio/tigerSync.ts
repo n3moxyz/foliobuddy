@@ -2,9 +2,6 @@ import type { IbkrCashSnapshot } from '@foliobuddy/shared';
 import type { BrokerSyncReviewRow, Position, TigerStatus } from '@/lib/types';
 import { tigerResult } from '@/lib/tiger';
 
-/** Sync Tiger polls the server this often while it reads Tiger. A read takes about 20 s. */
-export const TIGER_SYNC_POLL_MS = 3_000;
-
 export const TIGER_SYNC_QUERY_KEY = ['brokers', 'tiger', 'sync'] as const;
 export const TIGER_RUNS_QUERY_KEY = ['brokers', 'tiger', 'sync', 'runs'] as const;
 
@@ -31,7 +28,7 @@ export function brokerCashName(position: Position): string | undefined {
   return `${position.storageLocation === 'Tiger' ? 'Tiger' : 'IBKR'} Cash & Debt`;
 }
 
-/** Sync Tiger shows only for a connected account that this user may sync. */
+/** The Tiger review shows only for a connected account that this user may sync. */
 export function canSyncTiger(status: TigerStatus | undefined): boolean {
   return !!status?.available && !!status.connected && status.canConnect !== false;
 }
@@ -55,11 +52,11 @@ const sameNumber = (a: number | null, b: number | null) =>
   a === b || (a != null && b != null && a.toPrecision(12) === b.toPrecision(12));
 
 /**
- * What a reviewed sync changes, in the shape the sync review list shows: the holdings
+ * What a reviewed IBKR or Tiger sync changes, in the shape the review list shows: the holdings
  * whose shares or average cost change, and each currency whose cash balance changes.
  * `previousCash` is the cash record's saved balances, or null before the first sync.
  */
-export function tigerSyncChanges(
+export function brokerSyncChanges(
   review: BrokerSyncReviewRow[],
   cash: IbkrCashSnapshot,
   previousCash: IbkrCashSnapshot | null | undefined

@@ -34,6 +34,10 @@ import type {
   TigerSyncResult,
   BrokerSyncRun,
   BrokerSyncReviewRow,
+  IbkrFlexSyncStatus,
+  IbkrFlexSyncResult,
+  AutoSyncConnector,
+  AutoSyncStatus,
   FlexComparison,
   PaginatedResponse,
   ParsedStatementResponse,
@@ -225,6 +229,23 @@ export const api = {
   disconnectIbkrFlex: () => request<void>('/brokers/ibkr-flex', { method: 'DELETE' }),
   getIbkrFlexComparisons: () =>
     request<{ comparisons: FlexComparison[] }>('/brokers/ibkr-flex/comparisons'),
+  // The IBKR review of a daily sync. The server reads one Flex report and keeps the data.
+  getIbkrFlexSync: () => request<IbkrFlexSyncStatus>('/brokers/ibkr-flex/sync'),
+  previewIbkrFlexSync: () =>
+    request<IbkrFlexSyncStatus>('/brokers/ibkr-flex/sync/preview', { method: 'POST', body: '{}' }),
+  applyIbkrFlexSync: (previewState: string) =>
+    request<IbkrFlexSyncResult>('/brokers/ibkr-flex/sync/apply', {
+      method: 'POST',
+      body: JSON.stringify({ previewState }),
+    }),
+  cancelIbkrFlexSync: () => request<void>('/brokers/ibkr-flex/sync', { method: 'DELETE' }),
+  // The daily automatic sync: the last result per connection, and dismissing a review.
+  getAutoSyncStatus: () => request<AutoSyncStatus>('/brokers/sync/status'),
+  dismissAutoSyncReview: (connector: AutoSyncConnector) =>
+    request<void>('/brokers/sync/dismiss', {
+      method: 'POST',
+      body: JSON.stringify({ connector }),
+    }),
   // Read-only Tiger connection. The user approves it on Tiger's site: no token passes here.
   getTigerStatus: () => request<TigerStatus>('/brokers/tiger'),
   startTigerLogin: () => request<TigerStatus>('/brokers/tiger/login', { method: 'POST' }),
@@ -236,7 +257,7 @@ export const api = {
   cancelTigerLogin: () => request<void>('/brokers/tiger/login', { method: 'DELETE' }),
   testTiger: () => request<TigerStatus>('/brokers/tiger/test', { method: 'POST' }),
   disconnectTiger: () => request<{ revoked: boolean }>('/brokers/tiger', { method: 'DELETE' }),
-  // Sync Tiger. The server reads Tiger and keeps the data: the browser sees the review only.
+  // The Tiger review. The server reads Tiger and keeps the data: the browser sees the review only.
   getTigerSync: () => request<TigerSyncStatus>('/brokers/tiger/sync'),
   createTigerCashPosition: () =>
     request<{ id: string }>('/brokers/tiger/cash-position', { method: 'POST', body: '{}' }),

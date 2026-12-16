@@ -2,7 +2,6 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, it, expect, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PositionTable } from '../PositionTable';
-import * as ibkrSync from '../ibkrDirectSync';
 import type { Position, PositionHistoryEntry } from '@/lib/types';
 import { MASKED_MONEY_VALUE, usePrivacyStore } from '@/stores/privacyStore';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
@@ -196,10 +195,9 @@ it('masks baseline, operation and resulting quantities in position history', () 
   expect(dialog).toHaveTextContent('345.625');
 });
 
-it('keeps IBKR sync outside the collapse toggle and excludes other brokers and custody', async () => {
-  vi.spyOn(ibkrSync, 'syncIbkrOnDemand').mockResolvedValue(null);
+it('shows the daily sync status on owned IBKR and Tiger groups only, outside the toggle', () => {
   const holding = {
-    id: 'ibkr-stock',
+    id: 'broker-stock',
     assetId: 'stock',
     quantity: 10,
     avgCostUsd: 50,
@@ -215,91 +213,38 @@ it('keeps IBKR sync outside the collapse toggle and excludes other brokers and c
       currentPriceUsd: 60,
     },
   } as Position;
-  const anchor = {
-    ...holding,
-    id: 'ibkr-cash',
-    asset: { ...holding.asset, category: 'CASH' },
-  } as Position;
-  const client = new QueryClient();
-  const { rerender } = render(
-    <PositionTable positions={[holding]} groupBy="broker" ibkrSyncAnchor={anchor} />,
-    {
-      wrapper: ({ children }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
-    }
-  );
-  const group = screen.getByRole('button', { name: /^IBKR \(/ });
-  const expanded = group.getAttribute('aria-expanded');
-  const sync = screen.getByRole('button', { name: 'Sync IBKR' });
-  expect(group.contains(sync)).toBe(false);
-  fireEvent.click(sync);
-  expect(group).toHaveAttribute('aria-expanded', expanded);
-  expect(await screen.findByRole('dialog')).toHaveTextContent('Connect This Mac Once');
-  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-  await waitFor(() => expect(sync).toHaveFocus());
-  rerender(
-    <PositionTable
-      positions={[{ ...holding, storageLocation: 'Tiger' }]}
-      groupBy="broker"
-      ibkrSyncAnchor={anchor}
-    />
-  );
-  expect(screen.queryByRole('button', { name: 'Sync IBKR' })).not.toBeInTheDocument();
-  rerender(
-    <PositionTable
-      positions={[{ ...holding, custodyOf: 'Someone' }]}
-      groupBy="broker"
-      ibkrSyncAnchor={anchor}
-    />
-  );
-  expect(screen.queryByRole('button', { name: 'Sync IBKR' })).not.toBeInTheDocument();
-});
-
-it('shows Sync Tiger on the owned Tiger group only, and only when Tiger is connected', () => {
-  const holding = {
-    id: 'tiger-stock',
-    assetId: 'stock',
-    quantity: 10,
-    avgCostUsd: 50,
-    marketValueUsd: 600,
-    storageType: 'BROKERAGE',
-    storageLocation: 'Tiger',
-    custodyOf: null,
-    asset: {
-      id: 'stock',
-      symbol: 'EXAMPLE',
-      name: 'Example',
-      category: 'EQUITY',
-      currentPriceUsd: 60,
-    },
-  } as Position;
-  const status = {
-    available: true,
-    connected: true,
-    testing: false,
-    login: null,
-    canConnect: true,
+  const connected = { available: true, connected: true, canConnect: true };
+  const run = {
+    result: 'synced',
+    reason: null,
+    at: '2026-12-15T13:10:00.000Z',
+    runId: 'run-1',
+    needsReview: false,
   };
-  const show = (positions: Position[], tiger: object = status) => {
+  const show = (positions: Position[]) => {
     const client = new QueryClient();
-    client.setQueryData(['brokers', 'tiger'], tiger);
+    client.setQueryData(['brokers', 'sync', 'status'], {
+      available: true,
+      connectors: { 'ibkr-flex': run, 'tiger-oauth': run },
+    });
+    client.setQueryData(['brokers', 'ibkr-flex'], connected);
+    client.setQueryData(['brokers', 'tiger'], connected);
     const view = render(<PositionTable positions={positions} groupBy="broker" />, {
       wrapper: ({ children }) => (
         <QueryClientProvider client={client}>{children}</QueryClientProvider>
       ),
     });
-    const found = screen.queryByRole('button', { name: 'Sync Tiger' });
-    const group = screen.getByRole('button', { name: /^\w+ \(/ });
-    const inside = !!found && group.contains(found);
+    const line = screen.queryByText(/^Synced daily/);
+    const group = screen.getByRole('button', { name: /^[\w ]+ \(/ });
+    const inside = !!line && group.contains(line);
     view.unmount();
-    return { found: !!found, inside };
+    return { shown: !!line, inside };
   };
-  expect(show([holding])).toEqual({ found: true, inside: false });
-  expect(show([holding], { ...status, connected: false }).found).toBe(false);
-  expect(show([holding], { ...status, canConnect: false }).found).toBe(false);
-  expect(show([{ ...holding, storageLocation: 'IBKR' }]).found).toBe(false);
-  expect(show([{ ...holding, custodyOf: 'Someone' }]).found).toBe(false);
+  expect(show([holding])).toEqual({ shown: true, inside: false });
+  expect(show([{ ...holding, storageLocation: 'Tiger' }])).toEqual({ shown: true, inside: false });
+  expect(show([{ ...holding, storageLocation: 'UOB KH' }]).shown).toBe(false);
+  expect(show([{ ...holding, custodyOf: 'Someone' }]).shown).toBe(false);
+  expect(screen.queryByRole('button', { name: /Sync (IBKR|Tiger)/ })).not.toBeInTheDocument();
 });
 
 it('updates open details after an unchanged native NAV is revalued with new FX', () => {
