@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.77.0
+
+- FolioBuddy now syncs your connected IBKR and Tiger accounts by itself, once a day. Connect each broker once in Settings. The Sync IBKR and Sync Tiger buttons are gone.
+- A daily sync saves routine changes only: shares that your own trades explain, average costs and cash on holdings that an earlier sync linked. Anything else saves nothing and waits for your review. A notice on that broker group in Portfolio opens the review, where you save or dismiss the changes.
+- Each IBKR and Tiger group shows when the daily sync last ran and what it did. Tiger also shows the date to reconnect by.
+- Choose the sync time in Settings under Broker Sync. The default is 9:00pm in Singapore, after IBKR builds the report for the last US trading day.
+- Sync History, with undo, moved to Settings under each broker connection.
+- The Mac sync for IBKR stays as a backup, named IBKR Mac Sync in Settings.
+
 ## v1.76.0
 
 - Sync your Tiger holdings from the Tiger group in Portfolio. "Sync Tiger" reads your shares, average costs and cash through the read-only connection, and shows each change for review. Nothing is saved until you confirm. FolioBuddy then checks the saved records and reports "Saved and verified".

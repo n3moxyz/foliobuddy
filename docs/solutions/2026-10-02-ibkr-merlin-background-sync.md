@@ -1,5 +1,7 @@
 # Daily IBKR sync on your own Mac
 
+> **Status (2026-12-16, v1.77.0):** the **Sync IBKR** button is gone. IBKR Flex now syncs once a day on the server ([daily automatic sync](../plans/2026-12-01-read-only-broker-connectors.md#daily-automatic-sync-built-2026-12-16)). The Mac path below is the backup. Settings names it **IBKR Mac Sync**. Turn off its daily schedule with `npm run ibkr:worker:remove` (Phase 4 step 1 of that plan). Steps below that say "press Sync IBKR" no longer apply.
+
 Each signed-in FolioBuddy user can run a daily worker on their own Mac without a FolioBuddy browser tab,
 native Save dialog, or chat message. It reuses the existing read-only Interactive
 Brokers connector through Codex. This avoids a separate gateway and daily gateway

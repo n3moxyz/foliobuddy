@@ -56,6 +56,15 @@ The owner confirmed the server option, the `BrokerCredential` table and the `BRO
 - Turn off Merlin's daily worker schedule, so two paths never write the same rows. Keep the helper, worker and pairing code installed.
 - The backup runs only by hand, for example when Flex is down: `node scripts/ibkr-sync-worker/worker.mjs "$PWD" --once`.
 - Keep the Codex path's tests in CI so the backup does not rot. Its Codex and IBKR sign-in can expire while unused, so the owner may need to reconnect before using it.
+- Decision C (below) removes the **Sync IBKR** button. Flex serves the daily schedule only.
+
+**Decision C: no sync buttons. FolioBuddy syncs every day by itself. Decided (owner, 2026-12-15).**
+
+- Remove the **Sync IBKR** and **Sync Tiger** buttons. The owner connects IBKR Flex and Tiger once in Settings.
+- FolioBuddy then reads each connected broker once a day, at a default hour the app picks. The owner can change the hour in Settings.
+- A run saves only routine changes. Anything else saves nothing and waits for the owner's review on that broker group. That review is the only place a review appears.
+- This request replaces the Phase 2 step 3 gate of 3 clean comparisons. That gate could not pass: the comparison job queued only users with a recent Mac sync, and no Mac sync has run since 2026-12-01. The one production difference (2026-12-01) was the statement-cost case, which `statementCosts.ts` already handles.
+- What was built, and what is not verified: [Daily automatic sync](#daily-automatic-sync-built-2026-12-16).
 
 ## Common contract
 
@@ -168,8 +177,8 @@ Spike scripts: `scripts/broker-spikes/ibkr-flex-inspect.mjs` and `scripts/broker
 
 1. ✅ **Done 2026-12-02.** `brokers/ibkrFlex.ts`: `SendRequest` → poll `GetStatement` → parse XML → `BrokerSnapshot`. Respect IBKR's Flex rate limits. Fail closed on unknown sections or non-stock positions (send them to review, as today). → `ibkrFlex.test.ts`, `ibkrFlexReport.test.ts` and `flexXml.test.ts`. The fixtures are synthetic (`__tests__/helpers/ibkrFlex.ts`). They copy the Phase 0 report's structure (element and attribute names, levels, formats), never its values. Details below.
 2. ✅ **Done 2026-12-02.** Credential storage: a `BrokerCredential` table (one row per user and connector), AES-256-GCM encryption, and owner-only routes to save, read status, test and disconnect. → `credentialCrypto.test.ts`, `credentialStore.test.ts`, `routes/brokers.test.ts`, `flexJobQueue.test.ts`, `brokerCredentials.test.ts`, and `scripts/verify-broker-credentials.ts` against real Postgres in CI. Details below.
-3. **Built 2026-12-02, collecting results.** Verification: preview Flex snapshots without applying them, and diff each one against the latest Codex run. → verify: at least 3 daily diffs show no unexplained difference. Settings → IBKR Flex Connection → **Flex vs Codex Check** says when it passes. Details below.
-4. Switch over: Flex applies through the same review, checkpoint and verify steps. The daily schedule and **Sync IBKR** (desktop and phone) use Flex. → verify: one scheduled run and one on-demand run reach "Synced and verified".
+3. **Built 2026-12-02. Gate replaced by Decision C (2026-12-15).** Verification: preview Flex snapshots without applying them, and diff each one against the latest Codex run. → verify: at least 3 daily diffs show no unexplained difference. Settings → IBKR Flex Connection → **Flex vs Codex Check** says when it passes. Details below.
+4. **Built 2026-12-16, not verified in production.** Switch over: Flex applies through the same review, checkpoint and verify steps. The daily automatic sync uses Flex, and Decision C removed **Sync IBKR**. → verify: one scheduled run reaches `synced`, and one review from the IBKR group saves "Saved and verified". Details: [Daily automatic sync](#daily-automatic-sync-built-2026-12-16).
 
 #### Phase 2 step 1: what was built and decided
 
@@ -311,7 +320,7 @@ Open:
 
 Each Flex check now compares its report with the Codex sync closest to it in time, and stores the result. Nothing changes holdings.
 
-- **When:** a daily job at 12:00 UTC (20:00 SGT) queues one check for each user with a saved token and a Codex sync recent enough to compare. When the Flex queue is full, the job waits for it to drain, so no user loses the day's check. **Check Connection** also compares. By 20:00 SGT IBKR has usually built the previous US day's report, and the Mac's 06:00 SGT sync is 6 or 7 hours before that report's close.
+- **When (retired 2026-12-16):** a daily job at 12:00 UTC (20:00 SGT) queued one check for each user with a saved token and a Codex sync recent enough to compare. When the Flex queue is full, the job waits for it to drain, so no user loses the day's check. **Check Connection** also compares. By 20:00 SGT IBKR has usually built the previous US day's report, and the Mac's 06:00 SGT sync is 6 or 7 hours before that report's close.
 - **Which sync:** the `IbkrSyncRun` (`kind: 'sync'`) whose capture is closest to the Flex close, within 48 hours, from the nearest 10 runs on each side. A restored run still counts: its capture is a real broker read. The stored capture is validated again at the time it was read (`ibkrCaptureSnapshot(raw, now)`). A capture that no longer validates is skipped for the next closest.
 - **Pure comparison** (`services/brokers/snapshotComparison.ts`):
   - The reads are hours apart, and each holds exactly the trades in its own list. So the two execution lists are paired in full, and the trades only one read lists, from the start of shared coverage on, must account for each quantity difference. A difference they account for is **explained**. Trades that predict a change that did not happen are **unexplained**, even when the quantities agree. Trades in a stock that neither read holds must cancel out, or they are unexplained.
@@ -346,7 +355,7 @@ Phase 0 passed, so Phase 3 uses the OAuth2 path. The statement path stays a fall
 
 1. ✅ **Done 2026-12-02.** `brokers/tigerOAuth.ts`: gateway reads (accounts, positions, prime_assets, filled_orders) with an access token → `BrokerSnapshot`. Fail closed on non-stock holdings, unknown markets, shorts and cash or securities that do not tally. → `tigerOAuth.test.ts` and `tigerSnapshot.test.ts`, with synthetic fixtures (`__tests__/helpers/tiger.ts`). Details below.
 2. ✅ **Done 2026-12-14.** Credential storage: the owner connects Tiger in Settings through the device flow, requesting only the read scopes. The backend stores the refresh token in Phase 2's credential table and refreshes access tokens itself. Settings shows a reconnect-by date and warns before the refresh token expires. The credential is bound to the Tiger account chosen at connect time. Details below.
-3. ✅ **Done 2026-12-15.** Reconciliation: the sync pipeline takes a storage location, and "Sync Tiger" on the Tiger broker group runs a server-read Tiger snapshot through preview, review, apply, checkpoint, verify and restore. A Tiger run changes only `storageLocation = 'Tiger'` rows, an IBKR run never touches them, and restore works (`tigerReconcile.test.ts`, `scripts/verify-tiger-sync.ts`). Details below.
+3. ✅ **Done 2026-12-15.** (Decision C replaced the button with the daily sync on 2026-12-16.) Reconciliation: the sync pipeline takes a storage location, and "Sync Tiger" on the Tiger broker group runs a server-read Tiger snapshot through preview, review, apply, checkpoint, verify and restore. A Tiger run changes only `storageLocation = 'Tiger'` rows, an IBKR run never touches them, and restore works (`tigerReconcile.test.ts`, `scripts/verify-tiger-sync.ts`). Details below.
 4. Verification against real replies, as Phase 2 step 3 does for Flex: preview Tiger snapshots without applying them. Start with the open items below.
 
 #### Phase 3 step 1: what was built and decided
@@ -483,7 +492,7 @@ Built 2026-12-14. The owner connects, checks and disconnects Tiger in Settings. 
 **Owner decisions (2026-12-15).**
 
 - Tiger rows reuse the `Position` columns `ibkrContractId`, `ibkrSyncedAt` and `ibkrCash`. A rename to broker-neutral names is a later task.
-- The trigger is a "Sync Tiger" button with a review before each save. There is no scheduled Tiger sync.
+- The trigger is a "Sync Tiger" button with a review before each save. There is no scheduled Tiger sync. (Superseded by Decision C: a daily sync with no button.)
 - Connecting Tiger is limited to `ADMIN_USER_IDS`.
 
 **Built.**
@@ -508,9 +517,85 @@ Built 2026-12-14. The owner connects, checks and disconnects Tiger in Settings. 
 
 **Not verified.** No sync has run against a real Tiger account. The connector's reply shapes are still the documented ones (step 4), and a shape that differs stops the read with a fixed message and saves nothing.
 
+### Daily automatic sync (built 2026-12-16)
+
+Decision C, for IBKR Flex (Phase 2 step 4) and Tiger. Branch `claude/broker-auto-sync`, version 1.77.0.
+
+**Built.**
+
+| Piece                                                                                                                                 | Where                                                                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Flex through the reconcile: the statement cost is the report's own `costBasisPrice`, and the stale check allows for a late Asian fill | `ibkrSyncService.ts` (`staleMarginMs`, `StaleBrokerReadError`)                                                                                                      |
+| One review session for both brokers: preview in server memory, apply takes only `previewState`, connection held during the write      | `services/brokers/brokerSyncSession.ts`                                                                                                                             |
+| The routine boundary                                                                                                                  | `services/brokers/autoSyncPolicy.ts`                                                                                                                                |
+| One run: claim, read, preview, classify, apply, verify, record                                                                        | `services/brokers/brokerAutoSync.ts`                                                                                                                                |
+| The hourly tick (`10 * * * *` UTC) and the queues                                                                                     | `services/scheduler.ts`, `services/brokers/autoSyncQueue.ts`                                                                                                        |
+| The run record                                                                                                                        | `BrokerAutoSync` table, `services/brokers/autoSyncRecord.ts`                                                                                                        |
+| The hour                                                                                                                              | `User.brokerSyncHour`, `lib/brokerSyncSchedule.ts`, `GET/PATCH /users/me/preferences`                                                                               |
+| The IBKR review                                                                                                                       | `services/brokers/ibkrFlexSync.ts`, routes `/brokers/ibkr-flex/sync`, `/sync/preview` and `/sync/apply`                                                             |
+| Status and dismiss                                                                                                                    | `GET /brokers/sync/status`, `POST /brokers/sync/dismiss`                                                                                                            |
+| Frontend                                                                                                                              | `BrokerSyncStatus.tsx` and `BrokerSyncReview.tsx` on the broker groups. `BrokerSyncScheduleSection.tsx` and `BrokerSyncSummary.tsx` (history with undo) in Settings |
+
+Migration `20261216090000_broker_auto_sync` only adds a nullable column and a table, so it is safe to deploy before the code.
+
+**The routine boundary.** A run saves only when every changed holding row:
+
+- was linked to its broker contract by an earlier sync, and keeps that contract.
+- stays open (a quantity above zero stays above zero).
+- changes its quantity by exactly the net of the broker's own trades in that stock since the row's last sync (within 1e-6 shares). The trade list must start at or before that sync. For Flex, trades from up to 5 hours 2 minutes before the last sync also count, because the report can date a late Asian fill after its close.
+
+Average cost and the cash balances on such rows are routine, because the reconcile takes them straight from the broker. The preview must also hold exactly one cash row. Anything else saves nothing and records `needs-review` with a fixed reason:
+
+- `refused`: the reconcile refused the read. That covers a broker holding with no matching row, an unlinked row the broker lacks, a missing or ambiguous cash row, an unsupported row or currency, and a missing holding without its sale evidence.
+- `new-link`: a first-time link.
+- `closes`: a holding would close.
+- `unexplained-quantity`: a split, shares moved between accounts, or a trade list that does not reach the last sync.
+- `unverified`: the save went through, but the second read did not match. The run id is kept, so Settings can undo it.
+
+A read with no change is still saved (result `no-change` with a run id), as a manual "Save Check" was. That keeps the sync time and the converted cash current. A stale report (`StaleBrokerReadError`) or a report that is already saved is `no-change` with reason `stale` or `already-saved`, not an error.
+
+**Fail closed.** No connection → `reconnect` (`not-connected`). A failed read → `reconnect` when the owner must act in Settings (expired or invalid token, IP or query refusal, account change, unreadable secret, refused or expired grant), else `failed` with the fixed result code. A disconnect or reconnect during the write → `failed` (`disconnected`). A 4xx refusal from the reconcile → `needs-review` (`refused`). Any other error → `failed` (`error`). Logs carry the connector, the result and the reason code, or the error class. Never a symbol, a quantity, cash, a token or an account id.
+
+**The default hour: the local hour that holds 13:00 UTC** (21:00 in Singapore, 22:00 in Tokyo, 8:00 or 9:00 in New York).
+
+- IBKR has normally built the report for the previous US session by 12:00 UTC (Phase 2 step 3). One hour later leaves a margin.
+- At 21:00 SGT the Asian markets are closed and the US market has not opened. No trade is likely during the read.
+- The 05:00 SGT snapshot comes 8 hours later, so it includes the synced values.
+- A half-hour zone still starts after 12:00 UTC (18:00 in Kolkata = 12:30 UTC).
+- The default follows daylight saving: it is computed for each day.
+
+**Schedule and claim.** The tick runs at minute 10 of every UTC hour. A user is due when the chosen local hour (in `snapshotTimezone`) has started within the last 3 hours, so a restart or a late tick catches up. Each due user and connector runs on that broker's queue (`flexJobQueue`, `tigerJobQueue`), one at a time. A run first inserts its `BrokerAutoSync` row. The unique key `(userId, connector, scheduledLocalDate)` makes a second instance's insert fail (P2002), so each day runs once. The tick also skips a claimed day before it queues.
+
+**Tiger.** The scheduled Tiger run skips a user outside `ADMIN_USER_IDS`, with no claim and no read. It also waits while a Tiger login is pending, choosing or starting.
+
+**The run record.** `BrokerAutoSync` keeps the result (`synced`, `no-change`, `needs-review`, `reconnect`, `failed`), the reason code, the saved run id and the times. The newest 30 per user and connector stay. A run still `running` after 2 hours reads as `failed` (`interrupted`). Save or dismiss marks a review as done. Disconnect deletes that connector's records.
+
+**Two writers.** The Mac (Codex) path stays as the backup. Its daily worker on the Mac is still on until the owner runs Phase 4 step 1.
+
+- A Flex report counts as stale when any IBKR row or cash edit is newer than its close minus 5 hours 2 minutes. So Flex never overwrites a Mac sync that saw a late Asian fill. That closes the Phase 2 step 1 known edge.
+- The Codex path keeps its own stale check, so an older Mac capture cannot overwrite a newer Flex save.
+- The Mac worker runs at 06:00 SGT, 15 hours before the default Flex run. Both can run on the same day without a conflict. The cost: the IBKR rows can move twice a day until Phase 4 step 1.
+
+**The comparison job is retired.** The daily Flex-vs-Codex cron (`queueDailyFlexComparisons`) is gone. **Check Connection** in Settings still compares and saves statement costs. The automatic Flex run and the IBKR review also save statement costs, so the Mac backup keeps current costs.
+
+**Frontend.** **Sync IBKR** and **Sync Tiger** are gone. Each owned IBKR and Tiger broker group shows a muted line with the last daily sync. Tiger adds its reconnect-by date. After the grant runs out, the line says "Reconnect Tiger in Settings". On `needs-review`, a notice on the group opens the review: a fresh preview, then **Save Changes** or **Dismiss**. Sync History with undo moved to Settings, under each connection. Settings → **Broker Sync** sets the hour. The Mac path is now named **IBKR Mac Sync**.
+
+**Not verified.**
+
+- No automatic run has read a real IBKR or Tiger account. No production run exists yet.
+- `scripts/verify-broker-auto-sync.ts` (claim race, record, one routine save and one `needs-review` against real Postgres) runs in CI only. This Mac has no Postgres.
+- The Portfolio status line and the review dialog were checked in unit tests only. The demo and the sandbox hold no broker connection.
+- Tiger's refresh lifetime (15 days) is still unconfirmed. A daily read may not extend it. The reconnect-by date is the one Tiger reported at connect time.
+
+**Open.**
+
+- A run cut off by a restart records `interrupted` and does not retry that day, because its claim exists.
+- The daily `no-change` saves fill the IBKR checkpoint list (10 shown). Undo then reaches back about 10 days.
+- `components/portfolio/ibkrDirectSync.ts` (the Mac on-demand sync) has no button now. It stays for the backup, with its tests.
+
 ### Phase 4: demote the Codex path to a manual backup
 
-1. Turn off Merlin's daily worker schedule with `npm run ibkr:worker:remove`. That command keeps the keys and private evidence. → verify: no Codex run appears the next morning, and the Flex run does.
+1. **Owner step, still open (2026-12-16).** Turn off Merlin's daily worker schedule with `npm run ibkr:worker:remove`. That command keeps the keys and private evidence. → verify: no Codex run appears the next morning, and the Flex run does.
 2. Keep the helper, worker, pairing and permit code and their tests. Do not delete them.
 3. Add a short "Use the Mac backup" section to the IBKR runbook. → verify: one manual backup run reaches "Synced and verified".
 

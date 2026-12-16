@@ -1,5 +1,21 @@
 # FOR[ET].md - FolioBuddy
 
+## Broker sync without a button (16 December 2026)
+
+The owner removed **Sync IBKR** and **Sync Tiger**. Now FolioBuddy reads each connected broker once a day by itself, at 9pm Singapore time unless the owner picks another hour in Settings. The hard part is not the schedule. It is deciding what a program may save when no one is watching.
+
+Think of a bookkeeper who matches the bank statement while you sleep. A deposit that matches an invoice is routine. A new account, a missing account or a balance that no invoice explains waits on your desk. So a daily run saves a change only when every changed holding was linked by an earlier sync, stays open, and moves by exactly the net of the broker's own trades since its last sync. Costs and cash on those holdings are routine, because they come straight from the broker. Anything else saves nothing and leaves a notice on that broker group in Portfolio. The notice opens the same review the old button opened. `autoSyncPolicy.ts` holds that rule, and it reads only the preview the reconcile already built. It never does its own money math, so the reviewed path and the automatic path cannot drift apart.
+
+Two servers can run the same hourly tick. A claim row keyed by user, broker and local date makes the second one fail on the unique index, the same trick that keeps daily snapshots single. The claim also means a run that crashes halfway does not retry that day. That is the safer side: a half-done money write should get a human look, not a silent second try.
+
+The Mac sync still exists as a backup, and its daily worker still runs until the owner turns it off. Two writers on the same rows is the risk. A Flex report describes yesterday's New York close, so it counts as stale when any IBKR row changed after that close minus 5 hours (the margin for late Asian fills). The Mac's own stale check protects newer Flex saves. Each side refuses to overwrite a newer read from the other.
+
+Lessons:
+
+- Automate the boring case and stop on the rest. "Saves nothing and asks" is the default for anything a rule does not name.
+- Reuse the reviewed path. The automatic run calls the same preview, apply, checkpoint and verify steps the review dialog calls.
+- Put the once-a-day guarantee in the database. An in-memory flag does not survive a restart or a second server.
+
 ## Statement costs, and the check that almost stopped them (3 December 2026)
 
 The first Flex comparison flagged one Oslo holding: Flex said its average cost was about 4% lower than the live read did. Both were right. The company had paid part of its distribution as a repayment of capital, the shareholders' own money coming back. IBKR's statement subtracts that from the cost. The live average price never does. Think of buying a bicycle for $100 and getting $4 back from the shop: you paid $96, but the receipt still says $100.
