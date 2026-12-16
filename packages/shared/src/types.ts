@@ -602,6 +602,10 @@ export interface UserPreferences {
   snapshotTimezone: string;
   perpExposureUsd: number | null;
   reducePercentages?: number[];
+  /** Local hour of the daily automatic broker sync. null: the app default. */
+  brokerSyncHour?: number | null;
+  /** The app default sync hour in `snapshotTimezone` today. */
+  brokerSyncDefaultHour?: number;
 }
 
 export interface UpdateUserPreferencesData {
@@ -609,6 +613,7 @@ export interface UpdateUserPreferencesData {
   snapshotTimezone?: string;
   perpExposureUsd?: number;
   reducePercentages?: number[];
+  brokerSyncHour?: number | null;
 }
 
 export interface CurrencyConversion {
